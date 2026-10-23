@@ -1,4 +1,5 @@
 import json
+import math
 from db.mongo_hosts import normalize_mongo_hosts
 
 import logging
@@ -69,6 +70,11 @@ def _prediction_has_error(prediction) -> bool:
             return False
 
     if isinstance(prediction, dict):
+        results = prediction.get("modelResults")
+        if isinstance(results, dict):
+            value = results.get("predictionValueUnitsModel")
+            if value is None or (isinstance(value, (int, float)) and not math.isfinite(value)):
+                return True
         if _has_meaningful_error_value(prediction.get("error")):
             return True
 

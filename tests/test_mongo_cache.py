@@ -128,3 +128,16 @@ class TestMongoCacheInitRetry(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMissingModelPrediction(unittest.TestCase):
+    def test_null_missing_or_nonfinite_prediction_is_not_a_valid_cache_hit(self):
+        for result in ({}, {'predictionValueUnitsModel': None},
+                       {'predictionValueUnitsModel': float('nan')},
+                       {'predictionValueUnitsModel': float('inf')}):
+            self.assertTrue(mongo_cache._prediction_has_error({'modelResults': result}))
+
+    def test_zero_and_finite_values_are_usable(self):
+        for value in (0, 1.5, -2):
+            self.assertFalse(mongo_cache._prediction_has_error(
+                {'modelResults': {'predictionValueUnitsModel': value, 'predictionError': None}}))
