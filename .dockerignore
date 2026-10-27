@@ -19,3 +19,7 @@ make requirements.bat
 run docker.bat
 app_flask.py
 dockerbuild.txt
+
+# Local and Jenkins regression output
+regression-local.xml
+test-results/

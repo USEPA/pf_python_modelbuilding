@@ -36,6 +36,31 @@ pipeline {
 		    }
 		}
 
+        stage('Isolated regression tests') {
+            options { timeout(time: 20, unit: 'MINUTES') }
+            steps {
+                sh '''
+                    set -eu
+                    mkdir -p test-results
+                    rm -f test-results/regression.xml
+                    git submodule update --init --recursive model_service_common
+                    docker buildx build --builder mybuilder --platform linux/amd64 --load --tag "epa-models-regression:${BUILD_NUMBER}" .
+                    docker run --rm --network none --entrypoint python "epa-models-regression:${BUILD_NUMBER}" regression_tests/run.py > test-results/regression.xml
+                '''
+            }
+            post {
+                always {
+                    script {
+                        def results = junit testResults: 'test-results/regression.xml', allowEmptyResults: false
+                        currentBuild.description = (currentBuild.description ?: '') +
+                            " Regressions: ${results.passCount}/${results.totalCount} passed; ${results.failCount} failed; ${results.skipCount} skipped"
+                    }
+                    archiveArtifacts artifacts: 'test-results/regression.xml', allowEmptyArchive: false
+                    sh 'docker image rm "epa-models-regression:${BUILD_NUMBER}" || true'
+                }
+            }
+        }
+
 		stage('Build API') {
 			steps {
 				sh "echo 'BUILD_TIMESTAMP = \"$BUILD_TIMESTAMP\"' > ./build_info.py"
