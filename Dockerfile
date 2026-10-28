@@ -31,6 +31,9 @@ COPY --from=builder /opt/venv /opt/venv
 
 COPY . .
 
+# Preserve sklearn2pmml classpath filenames while updating verified Guava classes.
+RUN python3 scripts/patch_guava.py --classpath /opt/venv/lib/python3.12/site-packages/sklearn2pmml/resources/classpath.txt /opt/venv/lib/python3.12/site-packages/sklearn2pmml/resources/guava-33.5.0-jre.jar
+
 EXPOSE 8080 9090
 
 ENV MONITORING_PORT=9090
