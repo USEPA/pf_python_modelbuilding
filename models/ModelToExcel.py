@@ -1251,6 +1251,8 @@ class DataQuerier:
         if external and self.df_pv_external is not None:
             # If external df_pv already initialized, return it immediately
             return self.df_pv_external
+        elif external and getattr(self.model, "_external_source_records_unavailable", False):
+            return None
         elif external and self.dataset_name_external is not None:
             # If external df_pv not already initialized and model has an external dataset, prepare to query it
             dataset_name = self.dataset_name_external
@@ -1311,6 +1313,9 @@ class DataQuerier:
         if external and self.df_gmd_external is not None:
             # If external df_gmd already initialized, return it immediately
             return self.df_gmd_external
+        elif external and getattr(self.model, "_external_source_records_unavailable", False):
+            self.df_gmd_external = self._embedded_external_mapping()
+            return self.df_gmd_external
         elif external and self.dataset_name_external is not None:
             # If external df_gmd not already initialized and model has an external dataset, prepare to query it
             dataset_name = self.dataset_name_external
@@ -1358,6 +1363,42 @@ class DataQuerier:
             traceback.print_exc()
             return None
         
+    def _embedded_external_mapping(self):
+        """Use identities saved with a model whose raw external dataset is absent."""
+        aliases = {
+            "canon_qsar_smiles": ("canon_qsar_smiles", "canonicalSmiles", "ID", "id"),
+            "qsar_exp_prop_property_values_id_first": ("qsar_exp_prop_property_values_id_first", "exp_prop_id"),
+            "dtxcid": ("dtxcid", "cid"), "dtxsid": ("dtxsid", "sid"),
+            "casrn": ("casrn",), "preferred_name": ("preferred_name", "name"),
+            "smiles": ("smiles",), "mol_weight": ("mol_weight",),
+        }
+        frames = [getattr(self.model, name, None) for name in
+                  ("df_external", "df_preds_external", "df_dsstoxRecords_external")]
+        canonical = next((frame[next(column for column in aliases["canon_qsar_smiles"] if column in frame)]
+                          for frame in frames if isinstance(frame, pd.DataFrame)
+                          and not frame.empty
+                          and any(column in frame for column in aliases["canon_qsar_smiles"])), pd.Series(dtype=object))
+        mapped = pd.DataFrame({"canon_qsar_smiles": canonical}).reset_index(drop=True)
+        for field in aliases:
+            if field != "canon_qsar_smiles":
+                mapped[field] = None
+        # Chemical records are the saved identity mapping. Enriched predictions
+        # can supply fields (for example experimental IDs) missing from it.
+        for frame in (frames[2], frames[1], frames[0]):
+            if not isinstance(frame, pd.DataFrame):
+                continue
+            key = next((column for column in aliases["canon_qsar_smiles"] if column in frame), None)
+            if key is None:
+                continue
+            lookup = frame.dropna(subset=[key]).drop_duplicates(subset=[key]).set_index(key)
+            for field, candidates in aliases.items():
+                if field == "canon_qsar_smiles":
+                    continue
+                column = next((column for column in candidates if column in lookup), None)
+                if column is not None:
+                    mapped[field] = mapped[field].combine_first(mapped["canon_qsar_smiles"].map(lookup[column]))
+        return mapped
+
     def query_experimental_parameters(self) -> Optional[pd.DataFrame]:
         """Query database for experimental parameters.
         
@@ -1495,6 +1536,8 @@ class DataQuerier:
             summary_dict["External Dataset Name"] = [model.external_dataset_name]
             summary_dict["External Dataset Description"] = [model.external_dataset_description]
             summary_dict["nExternal"] = [model.num_external]
+            if getattr(model, "_external_source_records_unavailable", False) and self.df_pv_external is None:
+                summary_dict["External Experimental Records"] = ["Unavailable"]
         summary = pd.DataFrame(summary_dict)
 
         logging.debug(f"Finished building Cover Sheet from Model (model_id = {self.model_id})")
@@ -1784,11 +1827,14 @@ class DataQuerier:
 
             external = pd.merge(model.df_external, df_gmd_external, left_on="ID", right_on="canon_qsar_smiles", how="left")
             external = pd.merge(external, df_preds_external, left_on="ID", right_on="id", how="left")
+            if getattr(model, "_external_source_records_unavailable", False):
+                external["exp"] = external["exp"].fillna(external["Property"])
 
             external["Set"] = "External"
 
             temp = pd.concat([temp, external], ignore_index=True)
-            temp.dropna(axis=0, subset=["exp", "pred"], inplace=True)
+            if not getattr(model, "_external_source_records_unavailable", False):
+                temp.dropna(axis=0, subset=["exp", "pred"], inplace=True)
 
         headers = model.embedding
         header_columns = {}
@@ -1968,6 +2014,8 @@ class DataQuerier:
         logging.debug(f"Building External Predictions from Model (model_id = {self.model_id})")
 
         model = self.query_model()
+        if model.df_preds_external is None:
+            return None
         df_gmd_external = self.query_df_gmd(external=True)
 
         df_preds_external = self._prediction_values(model.df_preds_external, df_gmd_external)
@@ -2040,7 +2088,10 @@ class DataQuerier:
             **ad_test_columns
         }
         external_predictions_df = pd.DataFrame(external_predictions_dict)
-        external_predictions_df.dropna(axis=0, subset=["Exp Prop ID", f"Observed ({model.unitsModel})", f"Predicted ({model.unitsModel})"], how="any", inplace=True)
+        required = [f"Observed ({model.unitsModel})", f"Predicted ({model.unitsModel})"]
+        if not getattr(model, "_external_source_records_unavailable", False):
+            required.insert(0, "Exp Prop ID")
+        external_predictions_df.dropna(axis=0, subset=required, how="any", inplace=True)
 
         logging.debug(f"Finished building External Predictions from Model (model_id = {self.model_id})")
 

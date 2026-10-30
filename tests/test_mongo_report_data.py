@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -208,6 +209,70 @@ class MongoReportRuntimeTests(unittest.TestCase):
                                  df_gmd_external=external, experimental_parameters=pd.DataFrame(columns=["Field", "Description"]),
                                  repository=self.repo)
         self.assertIs(querier.df_pv_external, external)
+
+    def test_missing_raw_external_source_preserves_embedded_predictions_vectors_and_identities(self):
+        import pandas as pd
+        from models.ModelToExcel import DataQuerier, ModelDataObjects, ModelToExcel
+        from models.db_utilities.raw_exp_data_db import ExpDataGetter
+
+        raw, _ = ExpDataGetter().get_mapped_property_values(self.repo, "model", 4)
+        mapped = pd.DataFrame({
+            "canon_qsar_smiles": ["CCO", "CCC"], "qsar_exp_prop_property_values_id_first": ["200", "202"],
+            "dtxcid": ["PRIMARY", "UNMAPPED"], "dtxsid": ["PRIMARY-SID", "SID1"], "casrn": ["1", "2"],
+            "preferred_name": ["Primary mapping", "Other chemical"], "smiles": ["CCO", "CCC"], "mol_weight": [46.07, 44.1],
+        })
+        model = SimpleNamespace(
+            modelId=None, modelName="Fixture", propertyName="Synthetic property", propertyDescription="Fixture",
+            unitsModel="mg/L", datasetName="model", datasetDescription="Fixture", descriptorSetName="WebTEST-default",
+            num_training=1, num_prediction=1, modelMethod="rf", modelMethodDescription="Fixture", embedding=["MW"],
+            applicabilityDomainName=None, modelStatistics={"MAE_Training": 0.1}, is_binary=False,
+            model_obj=SimpleNamespace(named_steps={"estimator": SimpleNamespace(fit_intercept=False)}), qsar_method="rf",
+            df_training=pd.DataFrame({"ID": ["CCO"], "Property": [0.0], "MW": [46.07]}),
+            df_prediction=pd.DataFrame({"ID": ["CCC"], "Property": [2.0], "MW": [44.1]}),
+            df_preds_training_cv=pd.DataFrame({"id": ["CCO"], "exp": [0.0], "pred": [0.1], "cv_fold": [1]}),
+            df_preds_test=pd.DataFrame({"id": ["CCC"], "exp": [2.0], "pred": [2.1]}),
+            external_dataset_name="KOC v2 external", external_dataset_description="Stored external description", num_external=3,
+            _external_source_records_unavailable=True,
+            df_external=pd.DataFrame({"ID": ["CCN", "CCCN", "CCCCN"], "Property": [3.0, 4.0, 5.0], "MW": [45.0, 59.0, 73.0]}),
+            df_preds_external=pd.DataFrame({"id": ["CCN", "CCCN"], "exp": [3.0, 4.0], "pred": [3.1, 4.2]}),
+            df_dsstoxRecords_external=pd.DataFrame({"canonicalSmiles": ["CCN"], "cid": ["EXTERNAL-CID"], "sid": ["EXTERNAL-SID"],
+                                                     "casrn": ["3"], "name": ["Stored external chemical"], "smiles": ["CCN"]}),
+        )
+        model.modelStatistics["PearsonRSQ_External"] = 0.9
+        original_frames = {name: getattr(model, name).copy(deep=True) for name in
+                           ("df_external", "df_preds_external", "df_dsstoxRecords_external")}
+        with (
+            patch.object(DataQuerier, "getEngine", side_effect=AssertionError("PostgreSQL accessed")),
+            patch.object(DataQuerier, "getSession", side_effect=AssertionError("PostgreSQL accessed")),
+            patch.dict(os.environ, {"PROJECT_ROOT": str(Path(__file__).resolve().parents[1])}),
+            tempfile.TemporaryDirectory() as folder,
+        ):
+            objects = ModelDataObjects(model=model, df_pv=raw, df_gmd=mapped, repository=self.repo)
+            self.assertIsNone(objects.df_pv_external)
+            self.assertIsNone(objects.external_records_df)
+            self.assertEqual(objects.cover_sheet_df.iloc[0]["External Experimental Records"], "Unavailable")
+            vectors = objects.model_descriptor_values_df.query("Set == 'External'")
+            self.assertEqual(vectors["MW"].tolist(), [45.0, 59.0, 73.0])
+            self.assertEqual(vectors["Observed (mg/L)"].tolist(), [3.0, 4.0, 5.0])
+            self.assertTrue(pd.isna(vectors.iloc[-1]["Predicted (mg/L)"]))
+            self.assertTrue(vectors["Exp Prop ID"].isna().all())
+            self.assertEqual(len(objects.external_predictions_df), 2)
+            self.assertEqual(objects.external_predictions_df["Predicted (mg/L)"].tolist(), [3.1, 4.2])
+            self.assertEqual(objects.external_predictions_df.iloc[0]["DTXCID"], "EXTERNAL-CID")
+            self.assertTrue(pd.isna(objects.external_predictions_df.iloc[1]["DTXCID"]))
+            output = Path(folder) / "external-summary.xlsx"
+            ModelToExcel(objects, output).create_excel()
+            with zipfile.ZipFile(output) as workbook:
+                names = workbook.read("xl/workbook.xml").decode()
+                strings = workbook.read("xl/sharedStrings.xml").decode()
+                self.assertIn('name="External Predictions"', names)
+                self.assertIn('name="Model Descriptor Values"', names)
+                self.assertNotIn('name="External Records"', names)
+                self.assertIn("Unavailable", strings)
+                self.assertIn("Stored external chemical", strings)
+        for name, frame in original_frames.items():
+            pd.testing.assert_frame_equal(getattr(model, name), frame)
+        self.assertFalse(any(filters == {"name": "KOC v2 external"} for _, filters in self.repo.queries))
 
     def test_existing_model_selects_its_original_data_version_for_reports(self):
         import pandas as pd

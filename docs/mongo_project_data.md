@@ -206,8 +206,12 @@ error before fitting a model.
 The May 6 source contains `KOC v1 external` and lacks `KOC v2 external`.
 Five existing model records nevertheless reference the absent v2 set. Import
 preserves these source references; it does not silently retarget already-built
-models to v1. Those existing records need an explicit source-data decision before
-complete external reports can be regenerated.
+models to v1. Each of the five API models retains 643 external descriptor rows,
+582 stored predictions and 635 chemical-identity rows in its serialized model.
+Mongo loading preserves those frames when the raw dataset is absent. Reports
+retain the available vectors and predictions and identify the primary experimental
+records as unavailable. Importing those primary records from the separate source
+database is deferred to the next migration step.
 
 Migration validation should compare native SQL/Mongo training/test/CV/external
 frames with the source database's actual collation. Check descriptor column order,

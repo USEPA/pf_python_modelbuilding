@@ -323,6 +323,7 @@ class MongoImportedModelTests(unittest.TestCase):
         payload = b"".join(bytes(row["bytes"]) for row in sorted(self.repo.tables["qsar_models.model_bytes"], key=lambda row: row["id"]))
         legacy = data.deserialize_model(payload)
         legacy.external_dataset_name = "external"
+        legacy._external_source_records_unavailable = True
         legacy._runtime_cache_ready = True
         legacy._model_details_cache = {"payload": {"old": True}}
         self.repo.tables["qsar_models.model_bytes"] = [{"id": 1, "fk_model_id": 501, "bytes": serialize_model(legacy)}]
@@ -332,8 +333,43 @@ class MongoImportedModelTests(unittest.TestCase):
         model = data.load_model(self.repo, 501)
         self.assertEqual(model.external_dataset_name, "external")
         self.assertEqual(model.df_external["ID"].tolist(), ["CO"])
+        self.assertFalse(getattr(model, "_external_source_records_unavailable", False))
         self.assertFalse(getattr(model, "_runtime_cache_ready", False))
         self.assertFalse(hasattr(model, "_model_details_cache"))
+
+    def test_missing_external_source_preserves_embedded_arrays_and_metadata(self):
+        import pandas as pd
+        import model_ws_db_utilities as service
+        payload = b"".join(bytes(row["bytes"]) for row in sorted(self.repo.tables["qsar_models.model_bytes"], key=lambda row: row["id"]))
+        legacy = data.deserialize_model(payload)
+        legacy.external_dataset_name = "KOC v2 external"
+        legacy.external_dataset_description = "Embedded external validation v2"
+        legacy.num_external = 3
+        legacy.df_external = pd.DataFrame({"ID": ["external-a", "external-b", "external-c"],
+                                           "Property": [1.0, 2.0, 3.0], "x": [4.0, 5.0, 6.0]}, index=[7, 8, 9])
+        legacy.df_preds_external = pd.DataFrame({"id": ["external-a", "external-c"], "exp": [1.0, 3.0], "pred": [1.1, 2.9]})
+        legacy.df_dsstoxRecords_external = pd.DataFrame({"canonicalSmiles": ["external-a"], "sid": ["SID-A"],
+                                                        "cid": ["CID-A"], "casrn": [None], "name": ["Embedded chemical"],
+                                                        "smiles": [None], "inchiKey": [None]})
+        frames = {name: getattr(legacy, name).copy(deep=True) for name in
+                  ("df_external", "df_preds_external", "df_dsstoxRecords_external")}
+        serialized = serialize_model(legacy)
+        self.repo.tables["qsar_models.model_bytes"] = [{"id": 1, "fk_model_id": 501, "bytes": serialized}]
+        # The SQL metadata still names an existing, different external set.
+        # It must never replace the embedded v2 evidence or its identities.
+        original_tables = copy.deepcopy(self.repo.tables)
+        with patch.object(service, "getEngine", side_effect=AssertionError("PostgreSQL accessed")), patch.object(
+            service, "getSession", side_effect=AssertionError("PostgreSQL accessed")
+        ), patch("db.mongo_training_data.get_external_instances", side_effect=AssertionError("Missing source dataset queried")):
+            model = data.load_model(self.repo, 501)
+        self.assertEqual(model.external_dataset_name, "KOC v2 external")
+        self.assertEqual(model.external_dataset_description, "Embedded external validation v2")
+        self.assertEqual(model.num_external, 3)
+        self.assertTrue(model._external_source_records_unavailable)
+        for name, expected in frames.items():
+            pd.testing.assert_frame_equal(getattr(model, name), expected)
+        self.assertEqual(self.repo.tables, original_tables)
+        self.assertEqual(self.repo.tables["qsar_models.model_bytes"][0]["bytes"], serialized)
 
     def test_dsstox_main_join_preserves_duplicates_and_external_requires_snapshot_match(self):
         self.repo.tables["qsar_models.dsstox_records"].append({"dtxcid": "CID1", "dtxsid": "SID1duplicate", "fk_dsstox_snapshot_id": 1})

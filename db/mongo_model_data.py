@@ -349,14 +349,24 @@ def load_model(repo, model_id):
     cv_ids = [row["id"] for row in repo.rows("qsar_datasets.splittings") if str(row.get("name", "")).startswith("RND_REPRESENTATIVE_CV")]
     model.df_preds_training_cv = _predictions(repo, model_id, model.datasetName, cv_ids, cv=True)
     model.external_dataset_name = getattr(model, "external_dataset_name", None) or source.get("external_dataset_name")
+    model.__dict__.pop("_external_source_records_unavailable", None)
     if model.external_dataset_name:
         details = du.get_dataset_details(repo, model.external_dataset_name)
-        model.external_dataset_description = getattr(model, "external_dataset_description", None) or (details or {}).get("dataset_description")
-        from db.mongo_training_data import get_external_instances
-        model.df_external = get_external_instances(repo, model)
-        model.num_external = len(model.df_external)
-        model.df_dsstoxRecords_external = _dsstox_records(repo, model.external_dataset_name, external=True)
-        model.df_preds_external = _predictions(repo, model_id, model.external_dataset_name, [43], require_membership=False)
+        if details is None:
+            # Some source snapshots retain external validation arrays whose raw
+            # dataset was never copied into this SQL database. They remain the
+            # original model's evidence; another dataset cannot supply its
+            # measurements or provenance.
+            model._external_source_records_unavailable = True
+            embedded = getattr(model, "df_external", None)
+            if embedded is not None:
+                model.num_external = len(embedded)
+        else:
+            model.external_dataset_description = getattr(model, "external_dataset_description", None) or details.get("dataset_description")
+            model.df_external = du.get_external_instances(repo, model)
+            model.num_external = len(model.df_external)
+            model.df_dsstoxRecords_external = _dsstox_records(repo, model.external_dataset_name, external=True)
+            model.df_preds_external = _predictions(repo, model_id, model.external_dataset_name, [43], require_membership=False)
     model._project_data_version = repo.version
     return model
 
