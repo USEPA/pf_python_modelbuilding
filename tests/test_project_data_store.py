@@ -316,5 +316,70 @@ class ProjectDataStoreTests(unittest.TestCase):
                 store.MongoProjectRepository(database=self.database, version="first")
 
 
+class CanonicalOrderTests(unittest.TestCase):
+    table = "qsar_datasets.data_points"
+
+    def setUp(self):
+        self.database = FakeDatabase()
+        self.writer = store.ProjectDataImporter(database=self.database)
+        self.source = {"snapshot": "snapshot-1", "database": "qsar", "host": "source", "port": 5432}
+        self.writer.start("ordered", self.source, [self.table])
+        self.values = ["C", "[C]", "C#C", "C(=O)O", None]
+
+    def capture(self):
+        return self.writer.write_canonical_order("ordered", self.values, self.source, {"database_collate": "en_US.utf8"}, batch_size=2)
+
+    def test_mapping_does_not_modify_live_raw_manifest_and_attaches_after_staging(self):
+        before = self.writer.manifest()
+        reference = self.capture()
+        self.assertEqual(self.writer.manifest(), before)
+        self.assertEqual(reference["count"], 5)
+        with self.assertRaises(store.ProjectDataUnavailableError):
+            self.writer.attach_canonical_order()
+        self.writer.write_table(self.table, [{"id": 1, "canon_qsar_smiles": "C"}])
+        with self.assertRaises(store.ProjectDataUnavailableError):
+            self.writer.verify()
+        self.writer.attach_canonical_order()
+        self.writer.verify()
+        self.writer.activate()
+
+    def test_native_sort_uses_source_punctuation_order_stable_ties_and_null_last(self):
+        self.capture()
+        self.writer.attach_canonical_order(allow_pending=True)
+        self.writer.write_table(self.table, [])
+        self.writer.verify()
+        repository = store.MongoProjectRepository(database=self.database, version="ordered")
+        rows = [{"id": i, "canon_qsar_smiles": value} for i, value in enumerate([None, "C#C", "C", "C(=O)O", "[C]", "C"])]
+        result = repository.sort_canonical_rows(rows)
+        self.assertEqual([row["canon_qsar_smiles"] for row in result], ["C", "C", "[C]", "C#C", "C(=O)O", None])
+        self.assertEqual([row["id"] for row in result[:2]], [2, 5])
+        self.assertIs(result[0], rows[2])
+        self.assertEqual(rows[0]["canon_qsar_smiles"], None)
+        with self.assertRaises(store.ProjectDataIntegrityError):
+            repository.sort_canonical_rows([{"canon_qsar_smiles": "unknown"}])
+
+    def test_source_snapshot_binding_and_rank_integrity_are_required(self):
+        with self.assertRaises(store.ProjectDataIntegrityError):
+            self.writer.write_canonical_order("ordered", self.values, {**self.source, "snapshot": "other"}, {})
+        reference = self.capture()
+        self.writer.attach_canonical_order(allow_pending=True)
+        self.writer.write_table(self.table, [])
+        self.writer.verify()
+        keys = self.database[store.SORT_KEY_COLLECTION].documents
+        keys[0]["canon_qsar_smiles"] = "tampered"
+        with self.assertRaises(store.ProjectDataIntegrityError):
+            self.writer.verify()
+        self.assertEqual(self.writer.manifest()["state"], "invalid")
+
+    def test_legacy_fake_import_without_source_snapshot_can_sort_lexically(self):
+        database = FakeDatabase()
+        writer = store.ProjectDataImporter(database=database)
+        writer.start("legacy", {}, [self.table])
+        writer.write_table(self.table, [])
+        writer.verify()
+        repository = store.MongoProjectRepository(database=database, version="legacy")
+        self.assertEqual([row["canon_qsar_smiles"] for row in repository.sort_canonical_rows([{"canon_qsar_smiles": "C"}, {"canon_qsar_smiles": "[C]"}])], ["C", "[C]"])
+
+
 if __name__ == "__main__":
     unittest.main()

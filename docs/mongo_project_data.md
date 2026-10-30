@@ -28,6 +28,20 @@ splitting, contributor, source, parameter and DSSTox joins. They preserve SQL
 join multiplicity, target values, descriptor order and the original five CV
 splits. Primary-CID chemical mapping and contributor mapping remain separate.
 
+SQL-ordered readers also preserve the source column's collation. PostgreSQL
+`en_US.utf8`, for example, orders SMILES punctuation and case differently from
+Python's lexical sort. The importer captures distinct canonical SMILES in the
+actual SQL `ASC NULLS LAST` order and assigns consecutive ranks. Native training,
+CV, external-set and data-point lookup readers use those stored ranks, with
+stable ordering inside ties. This requires no PostgreSQL connection or matching
+operating-system locale at runtime.
+
+`pf_project_sort_keys` stores the versioned ranks. A verified
+`pf_project_collation_mappings` record binds each mapping to its data version,
+original exported source snapshot, database, host and port. It records the
+database/column collation, exact count and ordered SHA-256 hash. The project
+manifest's `canonical_order` reference identifies the attached mapping.
+
 `RunDataset` and `run_model_building_db.run_dataset` use the repository for
 training/test/external data, CV and report metadata. Feature selection,
 importance, GA, RFE/SFS, outlier filtering and applicability-domain calculations
@@ -105,10 +119,21 @@ requires successful verification. `--batch-size` controls streaming batches;
 large model bytes/files use one source row at a time.
 
 The source connection uses a read-only repeatable-read transaction and server
-cursors. Each table is read in deterministic order within that snapshot. Import
+cursors. The current CLI automatically captures and verifies the canonical-order
+mapping in that same transaction, then attaches its metadata before copying the
+raw tables. Each table is read in deterministic order within that snapshot. Import
 computes exact counts and ordered SHA-256 content hashes while streaming rows;
 verification rereads Mongo, validates blob checksums and compares those counts
-and hashes with the captured source manifest. No SQL data are written.
+and hashes with the captured source manifest. Verification also rereads every
+canonical rank, checks consecutive rank numbers and compares the mapping's exact
+count/hash. No SQL data are written.
+
+The one-time live migration started with the earlier exporter captures its
+mapping separately while the original exported snapshot remains alive. Its
+verified auxiliary metadata is attached after raw staging finishes, before
+verification and activation, so the running exporter cannot overwrite it.
+That operator handoff is separate from the normal CLI workflow; an interrupted
+import still requires a new version and snapshot.
 
 ## Versions and lossless values
 
@@ -119,6 +144,10 @@ already-open repositories remain pinned to their original version. A prior
 verified version can be selected again with `--activate --version <previous>`.
 Confirmed corruption on re-verification marks a version `invalid`, preventing
 activation and new readers; a temporary connection error does not invalidate it.
+Real snapshot-backed imports containing data points require a verified, attached
+source-order mapping. Missing, unverified or mismatched mappings block
+verification/activation and ordered reads; production does not silently substitute
+Python sorting.
 
 An interrupted import is restarted under a **new** version and source snapshot.
 Existing version names cannot be reused, preventing partial data from different
@@ -130,6 +159,14 @@ Encoded values larger than 4 MiB are stored through 8 MiB chunks with length and
 checks; large documents are split before Mongo's document-size limit. Readers
 decode source values automatically, rather than exposing storage tags to model
 code.
+
+`SCHEMA_VERSION` remains `1`: the collation reference is additive metadata, and
+the source row format, lossless encoding and per-table hashes are unchanged.
+Earlier snapshot-backed imports need their matching verified order mapping
+attached before use with the new ordering checks. Legacy/synthetic repositories
+without source snapshot metadata retain lexical ordering for compatibility;
+this fallback is not used for real snapshot-backed imports. Existing prediction
+and model artifact cache formats are unchanged.
 
 For a pinned training run:
 
@@ -173,8 +210,15 @@ models to v1. Those existing records need an explicit source-data decision befor
 complete external reports can be regenerated.
 
 Migration validation should compare native SQL/Mongo training/test/CV/external
-frames and experimental record multisets, then run training and Excel generation
-with PostgreSQL connection creation disabled. The repository tests include
+frames with the source database's actual collation. Check descriptor column order,
+dtypes, exact targets/descriptors and the canonical-rank sequence; do not use
+Python lexical sorting to normalize away a collation difference. For repeated
+canonical SMILES, compare the tied rows as multisets and check stable native tie
+ordering: SQL's single-column `ORDER BY` does not define their relative order.
+Also compare experimental record multisets and verify the mapping's source
+identity/count/hash. Then run training and Excel generation with PostgreSQL
+connection creation disabled. The repository tests include
 continuous, binary and ternary targets, duplicate rows, missing descriptor
 vectors, primary/contributor identity distinctions, both CV modes and publication
-ordering.
+ordering, plus punctuation-sensitive source collation, stable ties, null ordering
+and rejection of missing or corrupt rank mappings.

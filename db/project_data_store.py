@@ -58,6 +58,53 @@ PROJECT_TABLES = frozenset({
     "qsar_models.sources", "qsar_models.statistics", "qsar_models.model_set_reports", "qsar_models.bobs",
 })
 
+COLLATION_COLLECTION = PREFIX + "collation_mappings"
+SORT_KEY_COLLECTION = PREFIX + "sort_keys"
+
+
+def _source_identity(source):
+    return {key: source.get(key) for key in ("snapshot", "database", "host", "port")}
+
+
+def _requires_canonical_order(manifest):
+    return bool(manifest.get("canonical_order", {}).get("required") or (
+        any(item["table"] == "qsar_datasets.data_points" for item in manifest.get("tables", []))
+        and manifest.get("source", {}).get("snapshot") and manifest.get("source", {}).get("database")))
+
+
+def _canonical_reference(database, manifest):
+    reference = database[COLLATION_COLLECTION].find_one({"_id": manifest["_id"], "state": "verified"})
+    attached = manifest.get("canonical_order")
+    if not reference or not attached:
+        if _requires_canonical_order(manifest):
+            raise ProjectDataUnavailableError("Verified source collation order has not been attached to this import")
+        return None
+    if (reference.get("source") != _source_identity(manifest.get("source", {}))
+            or any(reference.get(key) != attached.get(key) for key in ("mapping_id", "count", "sha256"))):
+        raise ProjectDataIntegrityError("Source collation order does not match the project import")
+    return reference
+
+
+def _verify_canonical_rows(database, reference, progress=None):
+    digest, count = hashlib.sha256(), 0
+    cursor = database[SORT_KEY_COLLECTION].find({"version": reference["_id"], "mapping_id": reference["mapping_id"]}).sort([("rank", 1)])
+    if hasattr(cursor, "batch_size"):
+        cursor = cursor.batch_size(10000)
+    try:
+        for item in cursor:
+            if item.get("rank") != count or not isinstance(item.get("canon_qsar_smiles"), (str, type(None))):
+                raise ProjectDataIntegrityError("Source collation ranks are incomplete or invalid")
+            update_row_hash(digest, {"rank": count, "canon_qsar_smiles": item["canon_qsar_smiles"]})
+            count += 1
+            if progress and count % 50000 == 0:
+                progress("collation_verify_progress", version=reference["_id"], rows=count)
+    finally:
+        if hasattr(cursor, "close"):
+            cursor.close()
+    if count != reference["count"] or digest.hexdigest() != reference["sha256"]:
+        raise ProjectDataIntegrityError("Source collation ranks failed their integrity check")
+    return reference
+
 
 class ProjectDataUnavailableError(RuntimeError):
     """A complete, verified project data version is unavailable."""
@@ -261,6 +308,8 @@ class MongoProjectRepository:
             if require_verified and self._manifest.get("state") != "verified":
                 raise ProjectDataUnavailableError("Project data version is incomplete or unverified")
             self._tables = {item["table"]: item for item in self._manifest["tables"]}
+            self._canonical_ranks = {}
+            self._canonical_mapping = None
         except PyMongoError:
             self.close()
             raise ProjectDataUnavailableError("Permanent Mongo project data is unavailable") from None
@@ -324,6 +373,29 @@ class MongoProjectRepository:
             return next(iterator, None)
         finally:
             iterator.close()
+
+    def sort_canonical_rows(self, rows, field="canon_qsar_smiles"):
+        """Stable SQL collation order, captured from this exact source snapshot."""
+        rows = list(rows)
+        try:
+            reference = self._canonical_mapping or _canonical_reference(self.database, self._manifest)
+            if reference is None:  # Legacy/fake imports without source snapshot metadata.
+                return sorted(rows, key=lambda row: (row.get(field) is None, row.get(field) or ""))
+            self._canonical_mapping = reference
+            missing = list(dict.fromkeys(row.get(field) for row in rows if row.get(field) not in self._canonical_ranks))
+            for start in range(0, len(missing), 1000):
+                cursor = self.database[SORT_KEY_COLLECTION].find({"version": self.version, "mapping_id": reference["mapping_id"], "canon_qsar_smiles": {"$in": missing[start:start + 1000]}})
+                try:
+                    for item in cursor:
+                        self._canonical_ranks[item["canon_qsar_smiles"]] = item["rank"]
+                finally:
+                    if hasattr(cursor, "close"):
+                        cursor.close()
+            if any(value not in self._canonical_ranks for value in missing):
+                raise ProjectDataIntegrityError("Canonical structure is missing from its verified source order")
+            return sorted(rows, key=lambda row: self._canonical_ranks[row.get(field)])
+        except PyMongoError:
+            raise ProjectDataUnavailableError("Permanent source collation data is unavailable") from None
 
     def close(self):
         if self._client is not None:
@@ -398,6 +470,58 @@ class ProjectDataImporter:
         if getattr(result, "matched_count", 1) != 1:
             raise ProjectDataUnavailableError("Import manifest changed while writing")
 
+    def write_canonical_order(self, version, values, source, collation, batch_size=10000, progress=None):
+        """Publish an independent verified mapping; never rewrite raw manifests."""
+        manifest = self.manifest(version)
+        if not manifest or _source_identity(manifest.get("source", {})) != _source_identity(source):
+            raise ProjectDataIntegrityError("Collation snapshot does not match the project import")
+        existing = self.database[COLLATION_COLLECTION].find_one({"_id": version})
+        if existing:
+            if existing.get("state") != "verified" or existing.get("source") != _source_identity(source):
+                raise ProjectDataIntegrityError("A different source collation mapping already exists")
+            return _verify_canonical_rows(self.database, existing, progress)
+        mapping_id = uuid.uuid4().hex
+        collection = self.database[SORT_KEY_COLLECTION]
+        collection.create_index([("mapping_id", 1), ("rank", 1)], unique=True)
+        collection.create_index([("mapping_id", 1), ("canon_qsar_smiles", 1)], unique=True)
+        digest, count, batch = hashlib.sha256(), 0, []
+        for value in values:
+            if not isinstance(value, (str, type(None))):
+                raise ProjectDataIntegrityError("Invalid canonical value in source collation mapping")
+            update_row_hash(digest, {"rank": count, "canon_qsar_smiles": value})
+            batch.append({"version": version, "mapping_id": mapping_id, "rank": count, "canon_qsar_smiles": value})
+            count += 1
+            if len(batch) >= batch_size:
+                collection.insert_many(batch, ordered=True)
+                batch = []
+            if progress and count % 50000 == 0:
+                progress("collation_import_progress", version=version, rows=count)
+        if batch:
+            collection.insert_many(batch, ordered=True)
+        reference = {"_id": version, "mapping_id": mapping_id, "state": "verified", "source": _source_identity(source), "collation": collation, "count": count, "sha256": digest.hexdigest(), "verified_at": datetime.now(timezone.utc)}
+        _verify_canonical_rows(self.database, reference, progress)
+        self.database[COLLATION_COLLECTION].insert_one(reference)
+        return reference
+
+    def attach_canonical_order(self, version=None, allow_pending=False):
+        version = version or self.version
+        manifest = self.manifest(version)
+        if not manifest or manifest.get("state") not in {"importing", "verified"}:
+            raise ProjectDataUnavailableError("Project import is unavailable")
+        if not allow_pending and any(item.get("state") != "imported" for item in manifest["tables"]):
+            raise ProjectDataUnavailableError("Finish the raw import before attaching auxiliary collation metadata")
+        reference = self.database[COLLATION_COLLECTION].find_one({"_id": version, "state": "verified"})
+        if not reference:
+            raise ProjectDataUnavailableError("Verified source collation mapping is unavailable")
+        if reference.get("source") != _source_identity(manifest.get("source", {})):
+            raise ProjectDataIntegrityError("Collation snapshot does not match the project import")
+        _verify_canonical_rows(self.database, reference)
+        manifest["canonical_order"] = {"required": True, **{key: reference[key] for key in ("mapping_id", "count", "sha256", "collation")}}
+        result = self.database[PREFIX + "imports"].replace_one({"_id": version, "state": manifest["state"]}, manifest)
+        if getattr(result, "matched_count", 1) != 1:
+            raise ProjectDataUnavailableError("Project import changed while attaching source collation")
+        return reference
+
     def _write_blob(self, value):
         payload = _json_bytes(value)
         digest = hashlib.sha256(payload).hexdigest()
@@ -465,6 +589,9 @@ class ProjectDataImporter:
             raise ProjectDataUnavailableError("Cannot verify a partially imported version")
         repository = MongoProjectRepository(database=self.database, version=version, require_verified=False)
         try:
+            reference = _canonical_reference(self.database, manifest)
+            if reference:
+                _verify_canonical_rows(self.database, reference, progress)
             for entry in manifest["tables"]:
                 started = monotonic_time.monotonic()
                 if progress:
@@ -510,6 +637,7 @@ class ProjectDataImporter:
         manifest = self.manifest(version)
         if not manifest or manifest.get("state") != "verified":
             raise ProjectDataUnavailableError("Only a verified import can become active")
+        _canonical_reference(self.database, manifest)
         self.database[PREFIX + "active"].replace_one({"_id": "active"}, {"_id": "active", "version": version, "activated_at": datetime.now(timezone.utc)}, upsert=True)
         return manifest
 

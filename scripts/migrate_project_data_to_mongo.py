@@ -126,10 +126,45 @@ def iter_source_rows(connection, table, batch_size=500):
         cursor.close()
 
 
+def capture_canonical_order(connection, store, version, source, progress=None):
+    """Capture the actual column collation inside the current source snapshot."""
+    with connection.cursor() as cursor:
+        cursor.execute("""SELECT d.datcollate, d.datctype, c.collname, c.collprovider,
+                   c.collisdeterministic, c.collversion
+            FROM pg_catalog.pg_database d
+            JOIN pg_catalog.pg_namespace n ON n.nspname = 'qsar_datasets'
+            JOIN pg_catalog.pg_class t ON t.relnamespace = n.oid AND t.relname = 'data_points'
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attname = 'canon_qsar_smiles'
+            JOIN pg_catalog.pg_collation c ON c.oid = a.attcollation
+            WHERE d.datname = current_database()""")
+        metadata = cursor.fetchone()
+    if not metadata:
+        raise RuntimeError("Source canonical column collation is unavailable")
+    collation = dict(zip(("database_collate", "database_ctype", "column_collation", "provider", "deterministic", "version"), metadata))
+    def ordered_values():
+        cursor = connection.cursor(name="pf_project_collation_" + uuid.uuid4().hex)
+        cursor.itersize = 10000
+        try:
+            cursor.execute("SELECT DISTINCT canon_qsar_smiles FROM qsar_datasets.data_points ORDER BY canon_qsar_smiles ASC NULLS LAST")
+            while True:
+                batch = cursor.fetchmany(10000)
+                if not batch:
+                    return
+                for row in batch:
+                    yield row[0]
+        finally:
+            cursor.close()
+    return store.write_canonical_order(version, ordered_values(), source, collation, progress=progress)
+
+
 def stage_import(connection, store, version, inventory, source, batch_size=500):
     tables = [entry["table"] for entry in inventory]
     source = {**source, "inventory": inventory}
     store.start(version, source, tables)
+    if "qsar_datasets.data_points" in tables:
+        reference = capture_canonical_order(connection, store, version, source, progress=_emit)
+        store.attach_canonical_order(version, allow_pending=True)
+        _emit("collation_imported", version=version, rows=reference["count"], sha256=reference["sha256"])
     for entry in inventory:
         table = entry["table"]
         _emit("table_start", version=version, table=table)

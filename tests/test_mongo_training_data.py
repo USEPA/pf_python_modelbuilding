@@ -71,6 +71,37 @@ def fixture(targets=(1.25, 2.5, 3.75)):
 
 
 class MongoTrainingReaderTests(unittest.TestCase):
+    def test_source_collation_controls_punctuation_order_for_every_ordered_reader(self):
+        source_order = ["C(C)C", "C#N", "CC"]
+        tables = fixture()
+        replacements = dict(zip(("CCC", "C", "CC"), source_order))
+        for table in ("qsar_datasets.data_points", "qsar_descriptors.descriptor_values"):
+            for row in tables[table]:
+                row["canon_qsar_smiles"] = replacements[row["canon_qsar_smiles"]]
+        tables["qsar_datasets.data_points"] += [dict(row, id=row["id"]+100, fk_dataset_id=2)
+                                                  for row in tables["qsar_datasets.data_points"]]
+
+        class SourceCollatedRepository(FakeRepository):
+            def sort_canonical_rows(self, points, field="canon_qsar_smiles"):
+                ranks = {value: rank for rank, value in enumerate(source_order)}
+                return sorted(points, key=lambda row: (row.get(field) is None, ranks.get(row.get(field), 0)))
+
+        repo = SourceCollatedRepository(tables)
+        self.assertNotEqual(source_order, sorted(source_order))
+        train, test = du.get_training_prediction_instances(repo, "primary", "descriptors", "main")
+        self.assertEqual(train["ID"].tolist(), source_order[:2])
+        self.assertEqual(test["ID"].tolist(), source_order[2:])
+        train_service, _ = du.get_training_prediction_instances2(repo, "primary", "TEST", "main")
+        self.assertEqual(train_service["ID"].tolist(), source_order[:2])
+        self.assertEqual(du.get_instances(repo, "primary", "descriptors")["ID"].tolist(), source_order)
+        self.assertEqual(du.get_instances_excluding(repo, "primary", "absent", "descriptors")["ID"].tolist(), source_order)
+        external = SimpleNamespace(external_dataset_name="external", descriptorSetName="descriptors")
+        self.assertEqual(du.get_external_instances(repo, external)["ID"].tolist(), source_order)
+        self.assertEqual(du.getDatapointsLookup(repo, "primary")["qsar_smiles"].tolist(), source_order)
+        for fold, values in du.get_training_cv_instances(repo, "primary", "descriptors").items():
+            selected = (fold-1) % 3
+            self.assertEqual(values["train"]["ID"].tolist(), [value for index, value in enumerate(source_order) if index != selected])
+
     def test_targets_column_order_and_sorted_instances_for_all_target_types(self):
         for targets in ((1.25, 2.5, 3.75), (0, 1, 0), (0, 1, 2)):
             with self.subTest(targets=targets):

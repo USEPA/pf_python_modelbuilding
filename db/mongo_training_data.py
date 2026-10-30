@@ -21,6 +21,16 @@ def _points(repository, dataset_name):
     return list(_rows_for_values(repository, "qsar_datasets.data_points", "fk_dataset_id", [row["id"] for row in datasets]))
 
 
+def _ordered_points(repository, points):
+    # PostgreSQL database collation can order punctuation differently from
+    # Python. Permanent repositories carry ranks exported from that source.
+    sort_from_source = getattr(repository, "sort_canonical_rows", None)
+    if callable(sort_from_source):
+        return sort_from_source(points)
+    # Small test/in-memory repositories need not carry a source collation map.
+    return sorted(points, key=lambda row: (row.get("canon_qsar_smiles") is None, row.get("canon_qsar_smiles") or ""))
+
+
 def get_dataset_details(repository, dataset_name):
     dataset = repository.one("qsar_datasets.datasets", {"name": dataset_name})
     if dataset is None:
@@ -72,8 +82,7 @@ def _joined_instances(repository, dataset_name, descriptor_sets, splitting_name=
         for split in splits:
             for member in _rows_for_values(repository, "qsar_datasets.data_points_in_splittings", "fk_data_point_id", point_ids, {"fk_splitting_id": split["id"]}):
                 memberships[member["fk_data_point_id"]].append(member)
-    # PostgreSQL ASC puts NULL last. Equal SMILES retain source order.
-    points.sort(key=lambda row: (row.get("canon_qsar_smiles") is None, row.get("canon_qsar_smiles") or ""))
+    points = _ordered_points(repository, points)
     for point in points:
         smiles = point.get("canon_qsar_smiles")
         if smiles is None:  # SQL equality never joins NULL to NULL.
@@ -139,7 +148,7 @@ def get_instances(repository, dataset_name, descriptor_set_name):
 
 
 def getDatapointsLookup(repository, dataset_name):
-    points = sorted(_points(repository, dataset_name), key=lambda row: (row.get("canon_qsar_smiles") is None, row.get("canon_qsar_smiles") or ""))
+    points = _ordered_points(repository, _points(repository, dataset_name))
     return pd.DataFrame([(row["id"], row.get("canon_qsar_smiles"), row.get("qsar_property_value")) for row in points], columns=["fk_data_point_id", "qsar_smiles", "exp"])
 
 

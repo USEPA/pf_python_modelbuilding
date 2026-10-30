@@ -23,7 +23,7 @@ class FakeSourceCursor:
         self.connection.queries.append((self.name, query, params))
         if "pg_export_snapshot" in query:
             self.results = [("snapshot-1", "qsar", "16.0")]
-        elif "pg_catalog.pg_class" in query:
+        elif "FROM pg_catalog.pg_class c" in query:
             self.results = [("qsar_datasets", "datasets", 2, 4096),
                 ("qsar_models", "qsar_predicted_neighbors", 10, 100000),
                 ("qsar_models", "qsar_predicted_ad_estimates", 10, 100000),
@@ -31,9 +31,13 @@ class FakeSourceCursor:
                 ("qsar_models", "predictions_dashboard", 91700000, 26384236544),
                 *self.connection.extra_inventory]
         elif "information_schema.columns" in query:
-            self.results = [("id",), ("name",)]
+            self.results = [("id",), ("canon_qsar_smiles",)] if params[1] == "data_points" else [("id",), ("name",)]
+        elif "pg_catalog.pg_database" in query:
+            self.results = [("en_US.utf8", "en_US.utf8", "default", "d", True, None)]
+        elif query.startswith("SELECT DISTINCT canon_qsar_smiles"):
+            self.results = [("C",), ("[C]",), ("C#C",), (None,)]
         elif query.startswith("SELECT *"):
-            self.results = [(1, "dataset-one"), (2, "dataset-two")]
+            self.results = [(1, "C#C"), (2, "C")] if '"data_points"' in query else [(1, "dataset-one"), (2, "dataset-two")]
         else:
             raise AssertionError("Unexpected source query")
 
@@ -151,6 +155,20 @@ class ProjectMigrationTests(unittest.TestCase):
         self.assertEqual(events[0]["expected_rows"], 2)
         self.assertEqual(events[1]["rows"], 2)
         self.assertEqual(len(events[1]["sha256"]), 64)
+
+    def test_future_cli_captures_collation_in_same_snapshot_before_raw_tables(self):
+        self.source.extra_inventory = [("qsar_datasets", "data_points", 2, 4096)]
+        result, output = self.run_main(["--write", "--verify", "--activate", "--version", "with-source-order"])
+        self.assertEqual(result, 0, output)
+        manifest = self.database[PREFIX + "imports"].find_one({"_id": "with-source-order"})
+        self.assertEqual(manifest["canonical_order"]["count"], 4)
+        self.assertEqual(manifest["canonical_order"]["collation"]["database_collate"], "en_US.utf8")
+        queries = [query for _name, query, _params in self.source.queries]
+        canonical_position = next(i for i, query in enumerate(queries) if query.startswith("SELECT DISTINCT canon_qsar_smiles"))
+        first_raw_position = next(i for i, query in enumerate(queries) if query.startswith("SELECT *"))
+        self.assertLess(canonical_position, first_raw_position)
+        repository = MongoProjectRepository(database=self.database)
+        self.assertEqual([row["canon_qsar_smiles"] for row in repository.sort_canonical_rows(repository.rows("qsar_datasets.data_points"))], ["C", "C#C"])
 
     def test_write_does_not_activate_without_explicit_steps(self):
         result, output = self.run_main(["--write", "--version", "staged"])
