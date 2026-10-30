@@ -37,6 +37,7 @@ import traceback
 from util.database_utilities import DatabaseUtilities
 from util.serialization_compat import serialize_model
 from model_service_common.postgres import postgres_connect_args
+from db.project_data_store import get_project_repository, is_mongo_repository
 
 from models import make_test_plots as mtp 
 
@@ -85,6 +86,21 @@ from util import predict_constants as pc
 
 # PROJECT_ROOT=r"C:\Users\TMARTI02\OneDrive - Environmental Protection Agency (EPA)\0 python\modeling services\pf_python_modelbuilding"    
 PROJECT_ROOT = os.getenv("PROJECT_ROOT")
+
+
+class ExternalDatasetUnavailableError(ValueError):
+    """The configured external validation dataset is absent from the source."""
+
+
+def _external_dataset_details(session, dataset_name):
+    details = du.get_dataset_details(session, dataset_name)
+    if details is None:
+        version = getattr(session, "version", "PostgreSQL")
+        raise ExternalDatasetUnavailableError(
+            f"External dataset '{dataset_name}' is absent from source version '{version}'; "
+            "set external_dataset_name to an existing dataset or None to disable external validation"
+        )
+    return details
  
  
 @dataclass
@@ -1170,7 +1186,16 @@ class EmbeddingGenerator:
         return embedding
 
 
-def getEngine():
+def _data_backend(backend=None):
+    value = (backend or os.getenv("PREDICTOR_DATA_BACKEND", "mongo")).strip().lower()
+    if value not in {"mongo", "postgres"}:
+        raise ValueError("PREDICTOR_DATA_BACKEND must be mongo or postgres")
+    return value
+
+
+def getEngine(backend=None):
+    if _data_backend(backend) == "mongo":
+        return None
     connect_url = URL.create(
         drivername='postgresql+psycopg2',
         username=os.getenv('POSTGRES_USER'),
@@ -1184,8 +1209,12 @@ def getEngine():
     return engine
 
 
-def getSession():
-    engine = getEngine()
+def getSession(backend=None, repository=None, version=None):
+    if repository is not None:
+        return repository
+    if _data_backend(backend) == "mongo":
+        return get_project_repository(backend="mongo", version=version)
+    engine = getEngine(backend="postgres")
     Session = sessionmaker(bind=engine)
     session = Session()
     return session
@@ -1911,6 +1940,7 @@ def add_log_p_martin_columns(
     cross_validate,
     df_cv_dict=None,
     df_external=None,
+    repository=None,
 ):
     """
     Adds LOGP_Martin descriptors to training, prediction, and external dataframes.
@@ -1935,7 +1965,7 @@ def add_log_p_martin_columns(
         def _add_columns(frame):
             if frame is None:
                 return None
-            return add_mp(frame, model_id, pred_name)
+            return add_mp(frame, model_id, pred_name, repository=repository)
 
         df_training = _add_columns(df_training)
         df_prediction = _add_columns(df_prediction)
@@ -1953,6 +1983,8 @@ def add_log_p_martin_columns(
 
 
 def add_source_chemical_info(df_pred, df_dps):
+    if df_pred is None:
+        return None
     df_pred.rename(columns={'id':'canon_qsar_smiles'}, inplace=True)
     df_pred = df_pred.merge(df_dps, on='canon_qsar_smiles', how='left')
     df_pred.rename(columns={'qsar_exp_prop_property_values_id_first':'exp_prop_id'}, inplace=True)
@@ -1988,19 +2020,20 @@ def write_prediction_csvs(df_pred_test, df_pred_ext, folder_path):
         df_pred_ext.to_csv(prediction_csv_path, index=False)
 
 
-def write_plots(df_pred_test, model, df_pred_cv, folder_path):
-    if df_pred_cv is not None:
-        mpsTraining = df_pred_cv.to_dict(orient='records') # use CV values so the predictions are fair estimates (exp values wont change from training set)
-        mpsTest = df_pred_test.to_dict(orient='records')
-        filePathOutHistogram = os.path.join(folder_path, "histogram.png")
-        mtp.generateHistogram2(filePathOutHistogram, model.propertyName, model.unitsModel, mpsTraining, mpsTest, seriesNameTrain="Training Set", seriesNameTest="Test Set")
+def write_plots(df_pred_test, model, df_pred_cv, folder_path, df_pred_training=None):
+    training = df_pred_cv if df_pred_cv is not None else df_pred_training
+    mpsTraining = training.to_dict(orient='records') if training is not None else []
+    mpsTest = df_pred_test.to_dict(orient='records')
+    filePathOutHistogram = os.path.join(folder_path, "histogram.png")
+    training_label = "Training Set (CV)" if df_pred_cv is not None else "Training Set"
+    mtp.generateHistogram2(filePathOutHistogram, model.propertyName, model.unitsModel, mpsTraining, mpsTest, seriesNameTrain=training_label, seriesNameTest="Test Set")
     
     if not model.is_binary:
         filePathOutScatter = os.path.join(folder_path, "scatter_plot.png")
         title = "Prediction results for " + model.propertyName
         mtp.generateScatterPlot2(filePathOut=filePathOutScatter, title=title, unitName=model.unitsModel, 
             mpsTraining=mpsTraining, mpsTest=mpsTest, 
-            seriesNameTrain="Training Set (CV)", seriesNameTest="Test Set")
+            seriesNameTrain=training_label, seriesNameTest="Test Set")
 
 
 def get_identifier(unique_identifier, test_stats, ext_stats):
@@ -2074,6 +2107,8 @@ def build_output_subfolder(params, folder_embedding=None, logp_columns=None, inc
 
 @staticmethod
 def ensure_session(session):
+    if is_mongo_repository(session):
+        return session
     try:
         # cheap no-op to force a DB round trip
         session.execute(text("SELECT 1"))
@@ -2083,7 +2118,7 @@ def ensure_session(session):
             session.close()
         except Exception:
             pass
-        return getSession()
+        return getSession(backend="postgres")
 
 @staticmethod
 def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None, cross_validate=True,
@@ -2091,7 +2126,8 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
                 descriptor_set_name="WebTEST-default", splitting_name="RND_REPRESENTATIVE",
                 ad_measure_model=None, add_LOGP_Martin=False, logp_columns=None, write_to_db=False, user="tmarti02",
                 unique_identifier=None, append_to_models_folder="", subfolder=None, save_initial_dfs=False,
-                outlier_filter_methods=None, include_feature_count_in_subfolder=False):
+                outlier_filter_methods=None, include_feature_count_in_subfolder=False,
+                backend=None, repository=None, data_version=None, external_dataset_name="auto"):
     # TODO: reg model using descriptors from XGB or RF model
     # TODO: gcm model that uses reg with fragment descriptors such that it deletes rows with less than 3 instances and the associated rows
     # TODO does add the LOGP predicted from my LOGP model improve the results?
@@ -2102,7 +2138,7 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
     
     try:
         # engine = getEngine()
-        session = getSession()
+        session = getSession(backend=backend, repository=repository, version=data_version)
         
         # ml = ModelLoader(session)
 
@@ -2255,7 +2291,9 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
         df_prediction_ext = None
         dataset_name_ext = None
         
-        if dataset_name == 'KOC v1 modeling' or dataset_name == 'KOC v2 modeling':
+        if dataset_name == 'KOC v1 modeling':
+            dataset_name_ext = 'KOC v1 external'
+        elif dataset_name == 'KOC v2 modeling':
             dataset_name_ext = 'KOC v2 external'
             # dataset_name_ext = 'Koc eChemPortal v1'
         elif dataset_name == 'ECOTOX_2024_12_12_96HR_Fish_LC50_v3a modeling':
@@ -2269,8 +2307,10 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
         elif dataset_name == 'exp_prop_RBIODEG_RIFM_CHEMREG':
             dataset_name_ext = 'exp_prop_RBIODEG_301F v1 modeling' # use ECHA data as external set to see if works ok
 
+        if external_dataset_name != "auto":
+            dataset_name_ext = external_dataset_name
         if dataset_name_ext is not None:
-            dataset_description_ext = du.get_dataset_details(session, dataset_name_ext).get('dataset_description')
+            dataset_description_ext = _external_dataset_details(session, dataset_name_ext).get('dataset_description')
             df_prediction_ext = du.get_instances_excluding(session, dataset_name_ext, dataset_name, descriptor_set_name)
             df_external = df_prediction_ext.copy()
 
@@ -2283,7 +2323,8 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
         
         # print(json.dumps( smiles_to_key_training, indent = 4))
     
-        df_cv_dict = None 
+        df_cv_dict = None
+        cv = 5
         
         if cross_validate:  # TODO we should probably always run these calculations
             df_cv_dict = du.get_training_cv_instances(session, dataset_name, descriptor_set_name)
@@ -2302,7 +2343,8 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
                 df_prediction,
                 cross_validate,
                 df_cv_dict,
-                df_external=df_prediction_ext
+                df_external=df_prediction_ext,
+                repository=session if is_mongo_repository(session) else None,
             )
             df_external = df_prediction_ext.copy() if df_prediction_ext is not None else None
 
@@ -2381,6 +2423,8 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
             logging.info(f"After FS, embedding has {len(model.embedding)} descriptors: {model.embedding}")
 
         # ---- Run cross validation calculations ----
+        df_pred_cv = None
+        cv_stats = None
         if cross_validate: 
             df_pred_cv, cv_stats = ModelBuilder.crossvalidate(df_cv_dict, params, model.embedding, model.is_binary, model.num_categories)
                 
@@ -2480,8 +2524,11 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
         # ---- Save results ----
         # create results file:
         session = ensure_session(session)
+        if is_mongo_repository(session):
+            model._project_data_version = session.version
         dataset_info = du.get_dataset_details(session, dataset_name)
-        dsstox_mapping_strategy = json.loads(dataset_info["dsstox_mapping_strategy"])
+        strategy = dataset_info["dsstox_mapping_strategy"]
+        dsstox_mapping_strategy = strategy if isinstance(strategy, dict) else json.loads(strategy)
         
         print("dsstox_mapping_strategy",json.dumps(dsstox_mapping_strategy,indent=4))
         
@@ -2645,9 +2692,25 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
             detailed_summary_path = os.path.join(folder_path, f"detailed_summary_{identifier}.xlsx")
         
         write_prediction_csvs(df_pred_test, df_pred_ext, folder_path)
-        write_plots(df_pred_test, model, df_pred_cv, folder_path)
+        write_plots(df_pred_test, model, df_pred_cv, folder_path, df_pred_training)
 
-        if write_to_db:
+        if is_mongo_repository(session):
+            if write_to_db:
+                from db.mongo_model_data import allocate_model_id
+                model.modelId = allocate_model_id(session, model)
+                results_dict["model_details"]["modelId"] = model.modelId
+            mdo = ModelDataObjects(model=model, df_pv=df_pv, df_gmd=df_dps,
+                                   df_gmd_external=df_dps_ext, repository=session)
+            ModelToExcel(mdo, detailed_summary_path).create_excel()
+            if write_to_db:
+                from db.mongo_model_data import publish_model
+                files = {2: Path(detailed_summary_path)}
+                files.update({kind: path for kind, path in {
+                    3: Path(folder_path) / "scatter_plot.png",
+                    4: Path(folder_path) / "histogram.png",
+                }.items() if path.is_file()})
+                publish_model(session, model, results_dict, files=files)
+        elif write_to_db:
             ml = ModelLoader(session)
             ml.load_model(user, model, results_dict, df_pred_training, df_pred_test, df_pred_cv, folder_path, df_pred_external=df_pred_ext)
         
@@ -2672,6 +2735,8 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
 
         return model
 
+    except ExternalDatasetUnavailableError:
+        raise
     except Exception:
         # Print the exception traceback to standard error
         traceback.print_exc()
@@ -2681,7 +2746,8 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
 def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction, dataset_name_ext, df_external, qsar_method, embedding=None, folder_embedding=None, cross_validate=True,
                 run_AD=True, feature_selection=True, fs_previous_embedding=True, params=None,
                 descriptor_set_name="WebTEST-default", splitting_name="RND_REPRESENTATIVE",
-                ad_measure_model=None, add_LOGP_Martin=False,  unique_identifier=None, append_to_models_folder=""):
+                ad_measure_model=None, add_LOGP_Martin=False,  unique_identifier=None, append_to_models_folder="",
+                backend=None, repository=None, data_version=None):
     # TODO: reg model using descriptors from XGB or RF model
     # TODO: gcm model that uses reg with fragment descriptors such that it deletes rows with less than 3 instances and the associated rows
     # TODO does add the LOGP predicted from my LOGP model improve the results?
@@ -2690,10 +2756,10 @@ def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction
     # print(dataset_name)
     
     try:
-        engine = getEngine()
-        session = getSession()
-        
-        ml = ModelLoader(session)
+        engine = getEngine(backend=backend)
+        session = getSession(backend=backend, repository=repository, version=data_version)
+        if not is_mongo_repository(session):
+            ml = ModelLoader(session)
 
         if qsar_method == 'gcm' or qsar_method == 'svm':
             feature_selection = False
@@ -2799,7 +2865,10 @@ def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction
             cv=5
             
         if add_LOGP_Martin:
-            df_training, df_prediction = add_log_p_martin_columns(df_training, df_prediction, cross_validate, df_cv_dict)
+            df_training, df_prediction, df_external = add_log_p_martin_columns(
+                df_training, df_prediction, cross_validate, df_cv_dict, df_external=df_external,
+                repository=session if is_mongo_repository(session) else None,
+            )
         
         # print(df_cv_dict)
         
@@ -3105,6 +3174,16 @@ def get_embedding_tsv_by_model_id(
         The TSV string if parse=False; otherwise a list of values.
         Returns None if the model/embedding is not found.
     """
+    if is_mongo_repository(session):
+        model = session.one("qsar_models.models", {"id": int(model_id)})
+        embedding = session.one("qsar_models.descriptor_embeddings", {"id": model["fk_descriptor_embedding_id"]}) if model and model.get("fk_descriptor_embedding_id") is not None else None
+        value = embedding.get("embedding_tsv") if embedding else None
+        if value is None:
+            from db.mongo_model_data import load_model
+            stored_model = load_model(session, model_id)
+            names = getattr(stored_model, "embedding", None)
+            value = "\t".join(names) if names is not None else None
+        return value.rstrip("\r\n").split("\t") if parse and value is not None else value
     sql = text("""
         select de.embedding_tsv
         from qsar_models.models m
@@ -3140,8 +3219,6 @@ def run_model_embedding_as_knn(model_id, dataset_name,session):
         splitting_name="RND_REPRESENTATIVE"
         descriptor_set_name="WebTEST-default"
 
-        session = getSession()
-        
         params = set_hyper_parameters(
             qsar_method='knn',
             feature_selection=False,
@@ -3188,8 +3265,6 @@ def run_model_embedding_as_knn_external(model_id, dataset_name,dataset_name_exte
         splitting_name="RND_REPRESENTATIVE"
         descriptor_set_name="WebTEST-default"
 
-        session = getSession()
-        
         params = set_hyper_parameters(
             qsar_method='knn',
             feature_selection=False,

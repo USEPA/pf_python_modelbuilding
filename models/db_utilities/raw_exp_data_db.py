@@ -20,6 +20,7 @@ import re
 import pandas as pd
 import webbrowser
 from sqlalchemy import text, bindparam
+from db.project_data_store import is_mongo_repository
 
 DuplicateStrategy = Literal["first", "list", "id_suffix"]
 
@@ -363,21 +364,21 @@ class ExpDataGetter:
             df: pandas DataFrame (sorted by canon_qsar_smiles)
             unique_params: sorted list of unique parameter names in the data
         """
-        # Base rows
-        base_text, base_params = self._base_query(
-            dataset_name=dataset_name,
-            snapshot_id=snapshot_id,
-            keep_only=keep_only,
-        )
-        base_rows = session.execute(base_text, base_params).mappings().all()
+        if is_mongo_repository(session):
+            from db.mongo_report_data import query_raw_experimental_rows
+            base_rows, param_rows, source_rows = query_raw_experimental_rows(
+                session, dataset_name, snapshot_id, keep_only)
+        else:
+            base_text, base_params = self._base_query(
+                dataset_name=dataset_name, snapshot_id=snapshot_id, keep_only=keep_only)
+            base_rows = session.execute(base_text, base_params).mappings().all()
+            pv_ids = [r["prop_value_id"] for r in base_rows]
+            params_text, params_params = self._params_query(pv_ids)
+            param_rows = session.execute(params_text, params_params).mappings().all() if pv_ids else []
+            sources_text, sources_params = self._sources_query(pv_ids)
+            source_rows = session.execute(sources_text, sources_params).mappings().all() if pv_ids else []
         if not base_rows:
             return pd.DataFrame(), []
-    
-        pv_ids = [r["prop_value_id"] for r in base_rows]
-    
-        # Parameters
-        params_text, params_params = self._params_query(pv_ids)
-        param_rows = session.execute(params_text, params_params).mappings().all()
     
         # Build parameter info per prop value, omitting parameter_id and unit_id
         params_by_pv: Dict[int, List[Dict[str, Any]]] = {}
@@ -400,8 +401,6 @@ class ExpDataGetter:
             })
     
         # Sources
-        sources_text, sources_params = self._sources_query(pv_ids)
-        source_rows = session.execute(sources_text, sources_params).mappings().all()
         sources_by_pv: Dict[int, Dict[str, Any]] = {}
         for sr in source_rows:
             sources_by_pv[sr["prop_value_id"]] = {

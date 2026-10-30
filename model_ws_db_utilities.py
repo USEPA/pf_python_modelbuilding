@@ -271,7 +271,13 @@ def _get_postprocess_predictor():
 
 class ModelInitializer:
     
-    def init_model(self, model_id):
+    def init_model(self, model_id, repository=None):
+
+        if repository is not None or (
+            os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo"
+            and os.getenv("PREDICTOR_DATA_VERSION")
+        ):
+            return self.initModel(model_id, repository=repository)
 
         with lock:
             if model_id in models:
@@ -589,13 +595,32 @@ class ModelInitializer:
             model.unitsDisplay = pc.MG_L  # units that program office wants (Dashboard uses mol/L)
 
     # @timer
-    def initModel(self, model_id):
+    def initModel(self, model_id, repository=None):
+        if repository is not None:
+            from db.mongo_model_data import load_model
+            return load_model(repository, model_id)
+
+        mongo_source = os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo"
+        pinned_version = os.getenv("PREDICTOR_DATA_VERSION")
+        if mongo_source and pinned_version:
+            from db.project_data_store import get_project_repository, ProjectDataUnavailableError
+            from db.mongo_model_data import load_model
+            pinned = None
+            try:
+                pinned = get_project_repository(version=pinned_version)
+                return load_model(pinned, model_id)
+            except ProjectDataUnavailableError as exc:
+                raise model_cache.ModelArtifactCacheUnavailableError("Permanent Mongo model data is unavailable") from exc
+            finally:
+                if pinned is not None:
+                    pinned.close()
+
         if model_cache.model_artifact_cache_enabled():
             try:
                 cached_model = model_cache.read_model_snapshot(model_id)
             except model_cache.ModelArtifactCacheUnavailableError as exc:
                 logging.warning("Predictor model artifact cache unavailable for model_id=%s: %s", model_id, exc)
-                if not model_cache.postgres_fallback_enabled():
+                if not mongo_source and not model_cache.postgres_fallback_enabled():
                     raise
             else:
                 if cached_model is not None:
@@ -618,6 +643,25 @@ class ModelInitializer:
                         )
                     logging.info("Loaded model_id=%s from Mongo model artifact cache", model_id)
                     return cached_model
+
+        if mongo_source:
+            from db.project_data_store import get_project_repository, ProjectDataUnavailableError
+            from db.mongo_model_data import load_model
+            repository = None
+            try:
+                repository = get_project_repository()
+                model = load_model(repository, model_id)
+                if model is not None and model_cache.model_artifact_cache_enabled():
+                    try:
+                        model_cache.write_model_snapshot(model_id, model)
+                    except Exception:
+                        logging.warning("Permanent Mongo model loaded; artifact cache warming deferred")
+                return model
+            except ProjectDataUnavailableError as exc:
+                raise model_cache.ModelArtifactCacheUnavailableError("Permanent Mongo model data is unavailable") from exc
+            finally:
+                if repository is not None:
+                    repository.close()
 
         if not model_cache.postgres_fallback_enabled():
             logging.error("Model_id=%s not found in Mongo artifact cache and Postgres fallback is disabled", model_id)
@@ -1041,6 +1085,14 @@ class ModelInitializer:
         """
         Gets  list of available models with meta data
         """
+        if os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo":
+            from db.project_data_store import get_project_repository
+            from db.mongo_model_data import available_models
+            repository = get_project_repository()
+            try:
+                return available_models(repository)
+            finally:
+                repository.close()
         try:
             session = getSession()
 
@@ -2177,18 +2229,38 @@ class ModelPredictor:
 
     @staticmethod
     def _load_cached_report_model(model_id):
-        """Read enrichment sources without initializing prediction or SQL services."""
-        for key in (model_id, str(model_id), int(model_id)):
-            model = models.get(key)
-            if model is not None:
-                return model
-        if not model_cache.model_artifact_cache_enabled():
+        """Read report sources without prediction, descriptors, standardization or SQL."""
+        mongo_source = os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo"
+        pinned_version = os.getenv("PREDICTOR_DATA_VERSION") if mongo_source else None
+        if not pinned_version:
+            for key in (model_id, str(model_id), int(model_id)):
+                model = models.get(key)
+                if model is not None:
+                    return model
+            if model_cache.model_artifact_cache_enabled():
+                try:
+                    model = model_cache.read_model_snapshot(model_id)
+                except model_cache.ModelArtifactCacheUnavailableError:
+                    if not mongo_source:
+                        raise
+                    model = None
+                if model is not None:
+                    if str(getattr(model, "modelId", "")) == str(model_id):
+                        return model
+                    logging.warning("Ignoring mismatched report enrichment model for model_id=%s", model_id)
+        if not mongo_source:
             return None
-        model = model_cache.read_model_snapshot(model_id)
-        if model is not None and str(getattr(model, "modelId", "")) != str(model_id):
-            logging.warning("Ignoring mismatched report enrichment model for model_id=%s", model_id)
-            return None
-        return model
+        from db.project_data_store import get_project_repository, ProjectDataUnavailableError
+        from db.mongo_model_data import load_model
+        repository = None
+        try:
+            repository = get_project_repository(version=pinned_version)
+            return load_model(repository, model_id)
+        except ProjectDataUnavailableError as exc:
+            raise model_cache.ModelArtifactCacheUnavailableError("Permanent Mongo report data is unavailable") from exc
+        finally:
+            if repository is not None:
+                repository.close()
 
     @staticmethod
     def _remember_report_enrichment_retry(key, original, enriched):
@@ -2285,6 +2357,8 @@ class ModelPredictor:
                 return None
 
     def _read_model_details_cache(self, model_id, fileAPI):
+        if os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo" and os.getenv("PREDICTOR_DATA_VERSION"):
+            return None
         if not model_cache.model_artifact_cache_enabled():
             return self._rebuild_missing_model_details_cache(model_id, fileAPI)
 
@@ -2318,6 +2392,8 @@ class ModelPredictor:
 
     @staticmethod
     def _write_model_details_cache(model_id, fileAPI, model_details_dict, report_version=REPORT_ENRICHMENT_VERSION):
+        if os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo" and os.getenv("PREDICTOR_DATA_VERSION"):
+            return
         if not model_cache.model_artifact_cache_enabled() or not model_details_dict:
             return
 
@@ -2343,7 +2419,8 @@ class ModelPredictor:
                 return normalize_log_koc_model_details(payload, model.modelId)
             if cache.get("report_version", 0) < REPORT_ENRICHMENT_VERSION or model_details_need_enrichment(payload):
                 persisted_payload = None
-                if model_cache.model_artifact_cache_enabled():
+                pinned_source = os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo" and bool(os.getenv("PREDICTOR_DATA_VERSION"))
+                if model_cache.model_artifact_cache_enabled() and not pinned_source:
                     try:
                         persisted_payload, persisted_version = model_cache.read_model_details(
                             model.modelId, fileAPI, include_report_version=True,
@@ -3370,7 +3447,8 @@ class ModelPredictor:
         lookup_keys = []
         for candidate_keys in lookup_keys_by_index:
             lookup_keys.extend(key for key in candidate_keys if key and key not in lookup_keys)
-        cached_predictions = get_cached_predictions(lookup_keys)
+        pinned_source = os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo" and bool(os.getenv("PREDICTOR_DATA_VERSION"))
+        cached_predictions = {} if pinned_source else get_cached_predictions(lookup_keys)
 
         results = [None] * len(smiles_list)
         missing_indices = []
@@ -3464,7 +3542,8 @@ class ModelPredictor:
                 if cache_key is not None:
                     cache_entries.append((cache_key, prediction_obj))
 
-            cache_predictions(cache_entries)
+            if not pinned_source:
+                cache_predictions(cache_entries)
 
         if cached_rows:
             try:

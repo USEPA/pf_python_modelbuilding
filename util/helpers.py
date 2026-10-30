@@ -678,24 +678,29 @@ def make_experimental_db_response(identifier, report_format="json"):
             status_code=404,
         )
 
-    # Experimental records are optional for the Mongo-backed prediction runtime.
-    try:
-        from sqlalchemy.exc import SQLAlchemyError
-    except ImportError:
-        return _json_response(
-            build_error_response(identifier, "experimental_storage_unavailable", "Experimental data storage is temporarily unavailable"),
-            status_code=503,
-        )
-
+    from db.project_data_store import get_project_repository, ProjectDataUnavailableError
     try:
         from util.exp_prop import fetch_property_values_grouped_by_chemical, write_results_to_html
-        from model_ws_db_utilities import getSession
-        session = getSession()
-        try:
-            data = fetch_property_values_grouped_by_chemical(session, [sid])
-        finally:
-            session.close()
-    except (ImportError, SQLAlchemyError):
+        repository = get_project_repository()
+        if repository is not None:
+            try:
+                data = fetch_property_values_grouped_by_chemical(repository, [sid])
+            finally:
+                if hasattr(repository, "close"):
+                    repository.close()
+        else:
+            # PostgreSQL is an explicit compatibility/export backend.
+            from sqlalchemy.exc import SQLAlchemyError
+            from model_ws_db_utilities import getSession
+            try:
+                session = getSession()
+                try:
+                    data = fetch_property_values_grouped_by_chemical(session, [sid])
+                finally:
+                    session.close()
+            except SQLAlchemyError as exc:
+                raise ProjectDataUnavailableError("Experimental data storage is unavailable") from exc
+    except (ImportError, ProjectDataUnavailableError):
         logging.exception("Experimental data storage is unavailable")
         return _json_response(
             build_error_response(identifier, "experimental_storage_unavailable", "Experimental data storage is temporarily unavailable"),

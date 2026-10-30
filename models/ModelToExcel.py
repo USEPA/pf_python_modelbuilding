@@ -32,6 +32,7 @@ import applicability_domain.applicability_domain_utilities as adu
 from dataclasses import dataclass, field
 from pathlib import Path
 from dotenv import load_dotenv
+from db.project_data_store import get_project_repository, is_mongo_repository
 import warnings
 
 import logging
@@ -52,7 +53,7 @@ coloredlogs.install(level=logging_level, milliseconds=True, level_styles=level_s
                     fmt='%(asctime)s - %(name)s - %(levelname)s - %(message)s (%(filename)s:%(lineno)d)')
 
 load_dotenv("../personal.env")
-PROJECT_ROOT = os.getenv("PROJECT_ROOT")
+PROJECT_ROOT = os.getenv("PROJECT_ROOT") or str(Path(__file__).resolve().parents[1])
 
 pd.options.mode.chained_assignment = None  # default='warn'
 warnings.filterwarnings("ignore", category=FutureWarning, 
@@ -78,6 +79,7 @@ class ModelDataObjects:
 
     # Pre-constructed dataframes related to the Model object (passed to DataQuerier)
     df_pv: Optional[pd.DataFrame] = None
+    df_pv_external: Optional[pd.DataFrame] = None
     df_gmd: Optional[pd.DataFrame] = None
     df_gmd_external: Optional[pd.DataFrame] = None
     experimental_parameters: Optional[pd.DataFrame] = None
@@ -105,6 +107,7 @@ class ModelDataObjects:
 
     # DataQuerier object to handle queries (best left as None for automatic initialization, but can be pre-constructed)
     data_querier: Optional["DataQuerier"] = None
+    repository: Optional[Any] = None
 
     def __post_init__(self):
         logging.info("Initializing ModelDataObjects...")
@@ -113,12 +116,14 @@ class ModelDataObjects:
             if self.model is not None:
                 logging.warning(f"Both model_id and model provided, priority given to model_id, database will be queried for model_id={self.model_id}...")
             
-            data_querier = DataQuerier(model_id=self.model_id, query_args=self.query_args)
+            data_querier = self.data_querier or DataQuerier(model_id=self.model_id, query_args=self.query_args, repository=self.repository)
             self.data_querier = data_querier
+            self.repository = data_querier.repository
 
             self.model = data_querier.model
 
             self.df_pv = data_querier.df_pv
+            self.df_pv_external = data_querier.df_pv_external
             self.df_gmd = data_querier.df_gmd
             self.df_gmd_external = data_querier.df_gmd_external
             self.experimental_parameters = data_querier.experimental_parameters
@@ -148,10 +153,12 @@ class ModelDataObjects:
             
             self.model_id = getattr(self.model, "modelId", None)
 
-            data_querier = DataQuerier(model=self.model, df_pv=self.df_pv, df_gmd=self.df_gmd, df_gmd_external=self.df_gmd_external, experimental_parameters=self.experimental_parameters, query_args=self.query_args)
+            data_querier = self.data_querier or DataQuerier(model=self.model, df_pv=self.df_pv, df_pv_external=self.df_pv_external, df_gmd=self.df_gmd, df_gmd_external=self.df_gmd_external, experimental_parameters=self.experimental_parameters, query_args=self.query_args, repository=self.repository)
             self.data_querier = data_querier
+            self.repository = data_querier.repository
 
             self.df_pv = data_querier.df_pv
+            self.df_pv_external = data_querier.df_pv_external
             self.df_gmd = data_querier.df_gmd
             self.df_gmd_external = data_querier.df_gmd_external
             self.experimental_parameters = data_querier.experimental_parameters
@@ -966,7 +973,8 @@ class DataQuerier:
             df_pv_external: Optional[pd.DataFrame] = None,
             df_gmd: Optional[pd.DataFrame] = None,
             df_gmd_external: Optional[pd.DataFrame] = None,
-            experimental_parameters: Optional[pd.DataFrame] = None
+            experimental_parameters: Optional[pd.DataFrame] = None,
+            repository: Optional[Any] = None,
         ):
         """Initialize DataQuerier for database access and data retrieval.
 
@@ -985,8 +993,17 @@ class DataQuerier:
         """
         self.model_id = model_id
 
-        self.engine = engine or DataQuerier.getEngine()
-        self.session = session or DataQuerier.getSession(self.engine)
+        if repository is None and is_mongo_repository(session):
+            repository = session
+        if repository is None and session is None and engine is None:
+            repository = get_project_repository(version=getattr(model, "_project_data_version", None))
+        self.repository = repository
+        if is_mongo_repository(repository):
+            self.engine = None
+            self.session = repository
+        else:
+            self.engine = engine or DataQuerier.getEngine()
+            self.session = session or DataQuerier.getSession(self.engine)
 
         self.model = model
         self.dataset_name = None
@@ -1079,6 +1096,8 @@ class DataQuerier:
         return user_id
 
     def ensure_session(self) -> Session:
+        if is_mongo_repository(self.repository):
+            return self.repository
         session = self.session
         try:
             # cheap no-op to force a DB round trip
@@ -1095,6 +1114,8 @@ class DataQuerier:
 
     @staticmethod
     def ensure_static_session(session):
+        if is_mongo_repository(session):
+            return session
         try:
             # cheap no-op to force a DB round trip
             session.execute(text("SELECT 1"))
@@ -1189,7 +1210,10 @@ class DataQuerier:
         try:            
             logging.debug(f"Loading model {self.model_id} from database")
             initializer: ModelInitializer = ModelInitializer()
-            model: Model = initializer.initModel(self.model_id)
+            if is_mongo_repository(self.repository):
+                model = initializer.initModel(self.model_id, repository=self.repository)
+            else:
+                model = initializer.initModel(self.model_id)
             logging.debug(f"Done loading model {self.model_id} from database")
             
             if model is None:
@@ -1207,6 +1231,8 @@ class DataQuerier:
             return model
         
         except Exception as e:
+            if is_mongo_repository(self.repository):
+                raise
             logging.error(f"Error retrieving model {self.model_id}: {e}")
             traceback.print_exc()
             return None
@@ -1267,6 +1293,8 @@ class DataQuerier:
             return df_pv
         
         except Exception as e:
+            if is_mongo_repository(self.repository):
+                raise
             logging.error(f"Error retrieving df_pv for {dataset_name}: {e}")
             traceback.print_exc()
             return None
@@ -1324,6 +1352,8 @@ class DataQuerier:
             return df_gmd
         
         except Exception as e:
+            if is_mongo_repository(self.repository):
+                raise
             logging.error(f"Error retrieving df_gmd: {e}")
             traceback.print_exc()
             return None
@@ -1344,10 +1374,15 @@ class DataQuerier:
             from exp_prop.parameters p;
         """)
 
-        param_rows = self.ensure_session().execute(sql).mappings().all()
+        if is_mongo_repository(self.repository):
+            param_rows = [{"Field": p.get("name"), "Description": p.get("description")}
+                          for p in self.repository.rows("exp_prop.parameters")]
+        else:
+            param_rows = self.ensure_session().execute(sql).mappings().all()
         if not param_rows:
             logging.warning("No experimental parameters found in the database.")
-            return None
+            self.experimental_parameters = pd.DataFrame(columns=["Field", "Description"])
+            return self.experimental_parameters
 
         experimental_parameters = pd.DataFrame(param_rows)
         experimental_parameters["Field"] = experimental_parameters["Field"].apply(lambda x: ExcelFormatter.clean_col_titles(x))
@@ -1724,14 +1759,16 @@ class DataQuerier:
         model = self.query_model()
         df_gmd = self.query_df_gmd(external=False)
 
-        df_preds_training_cv = model.df_preds_training_cv.rename(columns={"canon_qsar_smiles": "id"})
+        df_preds_training_cv = self._prediction_values(model.df_preds_training_cv, df_gmd)
 
         training = pd.merge(model.df_training, df_gmd, left_on="ID", right_on="canon_qsar_smiles", how="left")
         training = pd.merge(training, df_preds_training_cv, left_on="ID", right_on="id", how="left")
+        if model.df_preds_training_cv is None:
+            training["exp"] = training["Property"]
 
         training["Set"] = "Training"
 
-        df_preds_test = model.df_preds_test.rename(columns={"canon_qsar_smiles": "id"})
+        df_preds_test = self._prediction_values(model.df_preds_test, df_gmd)
 
         test = pd.merge(model.df_prediction, df_gmd, left_on="ID", right_on="canon_qsar_smiles", how="left")
         test = pd.merge(test, df_preds_test, left_on="ID", right_on="id", how="left")
@@ -1743,7 +1780,7 @@ class DataQuerier:
         if getattr(model, "df_external", None) is not None and model.df_external.any().any():
             df_gmd_external = self.query_df_gmd(external=True)
 
-            df_preds_external = model.df_preds_external.rename(columns={"canon_qsar_smiles": "id"})
+            df_preds_external = self._prediction_values(model.df_preds_external, df_gmd_external)
 
             external = pd.merge(model.df_external, df_gmd_external, left_on="ID", right_on="canon_qsar_smiles", how="left")
             external = pd.merge(external, df_preds_external, left_on="ID", right_on="id", how="left")
@@ -1776,6 +1813,15 @@ class DataQuerier:
         logging.debug(f"Finished building Model Descriptor Values from Model (model_id = {self.model_id})")
 
         return model_descriptor_values_df
+
+    @staticmethod
+    def _prediction_values(frame, mapped):
+        """Use dataset identities once when stored predictions already carry them."""
+        if frame is None:
+            return pd.DataFrame(columns=["id", "exp", "pred", "cv_fold"])
+        values = frame.rename(columns={"canon_qsar_smiles": "id"})
+        overlaps = [column for column in values if column in mapped.columns and column != "id"]
+        return values.drop(columns=overlaps)
     
     def query_training_cv_predictions_df(self) -> pd.DataFrame:
         """Query database for training set cross-validation predictions.
@@ -1789,9 +1835,11 @@ class DataQuerier:
         logging.debug(f"Building Training CV Predictions from Model (model_id = {self.model_id})")
 
         model = self.query_model()
+        if getattr(model, "df_preds_training_cv", None) is None:
+            return None
         df_gmd = self.query_df_gmd(external=False)
 
-        df_preds_training_cv = model.df_preds_training_cv.rename(columns={"canon_qsar_smiles": "id"})
+        df_preds_training_cv = self._prediction_values(model.df_preds_training_cv, df_gmd)
 
         temp = pd.merge(df_preds_training_cv, df_gmd, left_on="id", right_on="canon_qsar_smiles", how="left")
 
@@ -1829,7 +1877,7 @@ class DataQuerier:
         model = self.query_model()
         df_gmd = self.query_df_gmd(external=False)
 
-        df_preds_test = model.df_preds_test.rename(columns={"canon_qsar_smiles": "id"})
+        df_preds_test = self._prediction_values(model.df_preds_test, df_gmd)
 
         temp = pd.merge(df_preds_test, df_gmd, left_on="id", right_on="canon_qsar_smiles", how="left")
 
@@ -1922,7 +1970,7 @@ class DataQuerier:
         model = self.query_model()
         df_gmd_external = self.query_df_gmd(external=True)
 
-        df_preds_external = model.df_preds_external.rename(columns={"canon_qsar_smiles": "id"})
+        df_preds_external = self._prediction_values(model.df_preds_external, df_gmd_external)
 
         temp = pd.merge(df_preds_external, df_gmd_external, left_on="id", right_on="canon_qsar_smiles", how="left")
 
@@ -2506,7 +2554,7 @@ class DataTransformer:
         Returns:
             pd.DataFrame: Records field names and descriptions from 'resources/records_field_descriptions.txt'.
         """
-        PROJECT_ROOT = os.getenv("PROJECT_ROOT")
+        PROJECT_ROOT = os.getenv("PROJECT_ROOT") or str(Path(__file__).resolve().parents[1])
         path_segments = [PROJECT_ROOT, "resources", "records_field_descriptions.txt"]
         records_field_descriptions_df = pd.read_csv(os.path.join(*path_segments), sep="\t")
         records_field_descriptions_df.columns = records_field_descriptions_df.columns.str.strip()
@@ -2539,7 +2587,7 @@ class DataTransformer:
         model_descriptors_df = pd.DataFrame(results_dict["model_details"]["embedding"], columns=["Symbol"])
                 
 
-        PROJECT_ROOT = os.getenv("PROJECT_ROOT")
+        PROJECT_ROOT = os.getenv("PROJECT_ROOT") or str(Path(__file__).resolve().parents[1])
         path_segments = [PROJECT_ROOT, "resources", "variable definitions-ed.txt"]
         
         variable_definitions_df = pd.read_csv(os.path.join(*path_segments), sep="\t")
@@ -3690,7 +3738,8 @@ class ModelToExcel:
             # Add Hyperlinks
             logging.debug("Adding hyperlinks...")
             try:
-                ExcelFormatter.add_hyperlinks_to_sheet(writer, "Records", "Training CV Predictions", self.records_df, self.training_cv_predictions_df, has_subtotals=self.add_subtotals, source_has_superheaders=self.create_records_superheaders)
+                if self.training_cv_predictions_df is not None:
+                    ExcelFormatter.add_hyperlinks_to_sheet(writer, "Records", "Training CV Predictions", self.records_df, self.training_cv_predictions_df, has_subtotals=self.add_subtotals, source_has_superheaders=self.create_records_superheaders)
             except Exception as e:
                 logging.error(f"Error adding hyperlinks: {e}")
             try:
@@ -3698,7 +3747,8 @@ class ModelToExcel:
             except Exception as e:
                 logging.error(f"Error adding hyperlinks: {e}")
             try:
-                ExcelFormatter.add_hyperlinks_to_sheet(writer, "Training CV Predictions", "Records", self.training_cv_predictions_df, self.records_df, has_subtotals=self.add_subtotals, target_has_superheaders=self.create_records_superheaders)
+                if self.training_cv_predictions_df is not None:
+                    ExcelFormatter.add_hyperlinks_to_sheet(writer, "Training CV Predictions", "Records", self.training_cv_predictions_df, self.records_df, has_subtotals=self.add_subtotals, target_has_superheaders=self.create_records_superheaders)
             except Exception as e:
                 logging.error(f"Error adding hyperlinks: {e}")
             try:
@@ -3729,9 +3779,23 @@ class ModelToExcel:
         """
         Update the statistics for the model and optionally upload to the database.
         """
-        if upload_to_db:
+        if session is None:
+            querier = getattr(self.model_data_object, "data_querier", None)
+            session = getattr(querier, "repository", None)
             if session is None:
-                session = DataQuerier.getSession(DataQuerier.getEngine())
+                session = get_project_repository()
+        if is_mongo_repository(session):
+            from db.mongo_model_data import get_model_statistics, update_model_statistics
+            previous = get_model_statistics(session, self.model.modelId)
+            updates = {name: self.statistics_df.at[0, name] for name in self.statistics_df
+                       if name not in {"nTraining", "nTest", "nExternal"}}
+            if upload_to_db:
+                update_model_statistics(session, self.model.modelId, updates)
+            return {name: {"old": previous.get(name), "new": value} for name, value in updates.items()}
+
+        if session is None:
+            session = DataQuerier.getSession(DataQuerier.getEngine())
+        if upload_to_db:
             if user_id is None:
                 user_id = DataQuerier.get_current_user_id()
 
@@ -4254,12 +4318,13 @@ def update_excel_summaries(username: str, model_ids: Optional[list[int]] = None,
         # TODO: Implement logic to fetch all relevant model IDs
         pass
     
-    session = DataQuerier.getSession(DataQuerier.getEngine())
+    repository = get_project_repository()
+    session = repository if repository is not None else DataQuerier.getSession(DataQuerier.getEngine())
 
     for model_id in model_ids:
         logging.info(f"RUNNING EXCEL SUMMARY UPDATE FOR MODEL {model_id}")
         file_path = os.path.join(PROJECT_ROOT, "data", "excel_summaries", f"{model_id}_summary{unique_identifier}.xlsx")
-        mdo = ModelDataObjects(model_id=model_id)
+        mdo = ModelDataObjects(model_id=model_id, repository=repository)
         mte = ModelToExcel(mdo, file_path)
         if excel_arguments is None:
             excel_arguments = {}
@@ -4274,7 +4339,12 @@ def update_excel_summaries(username: str, model_ids: Optional[list[int]] = None,
             continue
         
         if upload_to_db:
-            upload_or_update_model_file_in_db(file_bytes, username, model_id, 2, DataQuerier.ensure_static_session(session))
+            if is_mongo_repository(repository):
+                from db.mongo_model_data import store_model_file
+                store_model_file(repository, model_id, 2, file_bytes, filename=Path(file_path).name,
+                                 mime_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            else:
+                upload_or_update_model_file_in_db(file_bytes, username, model_id, 2, DataQuerier.ensure_static_session(session))
 
         logging.info(f"FINISHED RUNNING EXCEL SUMMARY UPDATE FOR MODEL {model_id}")
 

@@ -19,11 +19,12 @@ import gzip
 from dotenv import load_dotenv
 load_dotenv('personal.env')
 
-os.environ["PREDICTOR_MODEL_ARTIFACT_CACHE_ENABLED"] = "false"
-os.environ["MODEL_ARTIFACT_CACHE_ENABLED"] = "false"
-os.environ["PREDICTOR_MODEL_POSTGRES_FALLBACK_ENABLED"] = "true"
-os.environ["MODEL_POSTGRES_FALLBACK_ENABLED"] = "true"
-os.environ["MONGO_CACHE_ENABLED"] = "false"
+_mongo_data = os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo"
+os.environ.setdefault("PREDICTOR_MODEL_ARTIFACT_CACHE_ENABLED", "true" if _mongo_data else "false")
+os.environ.setdefault("MODEL_ARTIFACT_CACHE_ENABLED", "true" if _mongo_data else "false")
+os.environ.setdefault("PREDICTOR_MODEL_POSTGRES_FALLBACK_ENABLED", "false" if _mongo_data else "true")
+os.environ.setdefault("MODEL_POSTGRES_FALLBACK_ENABLED", "false" if _mongo_data else "true")
+os.environ.setdefault("MONGO_CACHE_ENABLED", "true" if _mongo_data else "false")
 
 from model_ws_db_utilities import ModelPredictor, ModelInitializer
 
@@ -795,7 +796,8 @@ def get_file():
     # Open a session and fetch file data
     try:
         raw_bytes, file_name, mime_type = gmf.fetch_model_file(model_id=model_id, type_id=type_id)
-        
+    except (gmf.ProjectDataUnavailableError, gmf.model_cache.ModelArtifactCacheUnavailableError):
+        return jsonify(error="Model storage is temporarily unavailable"), 503
     except FileNotFoundError as e:
         return jsonify(error=str(e)), 404
     except ValueError as e:

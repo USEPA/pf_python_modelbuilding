@@ -5,7 +5,9 @@ Created on Feb 11, 2026
 '''
 import logging
 import mimetypes
+import os
 from db import model_cache
+from db.project_data_store import ProjectDataUnavailableError
 
 cache = {}
 
@@ -69,11 +71,18 @@ def fetch_model_file_from_postgres(model_id: int, type_id: int):
 
 def fetch_model_file(model_id: int, type_id: int):
     """
-    Fetch model files from Mongo first, then Postgres as a backfill fallback.
-    Results are cached in-memory.
+    Fetch model files from the selected backend, using disposable caches when unpinned.
     """
     model_id = int(model_id)
     type_id = int(type_id)
+    if os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo" and os.getenv("PREDICTOR_DATA_VERSION"):
+        from db.project_data_store import get_project_repository
+        from db.mongo_model_data import load_model_file
+        repository = get_project_repository()
+        try:
+            return load_model_file(repository, model_id, type_id)
+        finally:
+            repository.close()
     key = _cache_key(model_id=model_id, type_id=type_id)
     cached = cache.get(key)
     if cached is not None:
@@ -93,6 +102,17 @@ def fetch_model_file(model_id: int, type_id: int):
             if cached_file is not None:
                 cache[key] = cached_file
                 return cached_file
+
+    if os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo":
+        from db.project_data_store import get_project_repository
+        from db.mongo_model_data import load_model_file
+        repository = get_project_repository()
+        try:
+            value = load_model_file(repository, model_id, type_id)
+        finally:
+            repository.close()
+        cache[key] = value
+        return value
 
     if not model_cache.postgres_fallback_enabled():
         raise FileNotFoundError(

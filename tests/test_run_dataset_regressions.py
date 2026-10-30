@@ -41,6 +41,7 @@ class RunDatasetRegressionTests(unittest.TestCase):
             dataset_name="synthetic", qsar_method="reg", feature_selection=False,
             embedding=["a", "b"], fs_previous_embedding=False,
             cross_validate=False, run_AD=False,
+            backend="postgres",
         )
         options.update(kwargs)
         return pipeline.RunDataset(**options)
@@ -99,6 +100,94 @@ class RunDatasetRegressionTests(unittest.TestCase):
         self.assertEqual(dataset.embedding, ["a"])
         select.assert_called_once_with(dataset.df_training, dataset.df_prediction, dataset.params, dataset.cv)
 
+    def test_mongo_workflow_never_constructs_or_probes_postgres(self):
+        repository = SimpleNamespace(_is_project_repository=True, version="fixture-v1")
+        frame = self.frame()
+        mapped = pd.DataFrame({"canon_qsar_smiles": frame["ID"]})
+        details = {
+            "property_name": "Synthetic property", "property_description": "Synthetic fixture",
+            "units_model": "log mol/L", "units_display": "log mol/L",
+            "dataset_description": "Synthetic fixture",
+            "dsstox_mapping_strategy": {"omitSalts": False},
+        }
+        with (
+            patch.object(pipeline.StaticHelpers, "getEngine", side_effect=AssertionError("Postgres engine")),
+            patch.object(pipeline.StaticHelpers, "getSession", side_effect=AssertionError("Postgres session")),
+            patch.object(pipeline, "create_engine", side_effect=AssertionError("Postgres engine")),
+            patch.object(pipeline, "get_project_repository", return_value=repository) as open_repository,
+            patch.object(pipeline.du, "get_training_prediction_instances", return_value=(frame, frame)),
+            patch.object(pipeline.du, "get_dataset_details", return_value=details),
+            patch.object(pipeline.du, "getMappedDatapoints", return_value=mapped),
+            patch.object(pipeline.ExpDataGetter, "get_mapped_property_values", return_value=(mapped, [])),
+            patch.object(pipeline, "ModelDataObjects") as model_data,
+            patch.object(pipeline, "ModelToExcel") as excel,
+            patch.object(pipeline.mtp, "generateHistogram2"),
+            patch.object(pipeline.mtp, "generateScatterPlot2"),
+        ):
+            dataset = self.make_dataset(backend="mongo", data_version="fixture-v1")
+            model = dataset.run()
+        self.assertIs(dataset.session, repository)
+        self.assertIsNone(dataset.engine)
+        open_repository.assert_called_once_with(backend="mongo", version="fixture-v1")
+        self.assertIs(model_data.call_args.kwargs["repository"], repository)
+        excel.return_value.create_excel.assert_called_once_with()
+        np.testing.assert_allclose(model.df_preds_test["pred"], frame["Property"], atol=1e-10)
+
+    def test_injected_mongo_repository_is_reused_without_sql_initialization(self):
+        repository = SimpleNamespace(_is_project_repository=True, version="fixture-v1")
+        with (
+            patch.object(pipeline.StaticHelpers, "getEngine", side_effect=AssertionError("Postgres engine")),
+            patch.object(pipeline.StaticHelpers, "getSession", side_effect=AssertionError("Postgres session")),
+            patch.object(pipeline, "get_project_repository", side_effect=AssertionError("second Mongo connection")),
+        ):
+            dataset = self.make_dataset(backend=None, repository=repository)
+            self.assertIs(dataset.ensure_session(), repository)
+            self.assertIs(pipeline.StaticHelpers.ensure_static_session(repository), repository)
+        with self.assertRaisesRegex(ValueError, "cannot use the postgres"):
+            self.make_dataset(backend="postgres", repository=repository)
+
+    def test_mongo_publication_assigns_id_before_excel_and_publishes_ready_files(self):
+        repository = SimpleNamespace(_is_project_repository=True, version="fixture-v1")
+        dataset = self.make_dataset(backend="mongo", repository=repository, write_to_db=True)
+        dataset.model = SimpleNamespace()
+        dataset.df_pred_test = dataset.df_pred_training = pd.DataFrame({"id": ["C"], "pred": [1.0]})
+        dataset.df_pred_ext = None
+        dataset.df_pv = dataset.df_dps = pd.DataFrame()
+        dataset.df_dps_ext = None
+        dataset.results_dict = {"model_details": {}}
+        dataset.json_path = str(Path(dataset.folder_path) / "results.json")
+        dataset.detailed_summary_path = str(Path(dataset.folder_path) / "summary.xlsx")
+        events = []
+
+        def allocate(repo, model):
+            self.assertIs(repo, repository)
+            events.append("allocate")
+            return "9001"
+
+        def make_excel():
+            self.assertEqual(dataset.model.modelId, "9001")
+            events.append("excel")
+            Path(dataset.detailed_summary_path).write_bytes(b"complete workbook")
+
+        def publish(repo, model, results, files):
+            self.assertIs(repo, repository)
+            self.assertEqual(results["model_details"]["modelId"], "9001")
+            self.assertEqual(files[2].read_bytes(), b"complete workbook")
+            events.append("publish")
+
+        with (
+            patch.object(pipeline.StaticHelpers, "write_plots"),
+            patch.object(pipeline, "ModelDataObjects"),
+            patch.object(pipeline, "ModelToExcel") as excel,
+            patch("db.mongo_model_data.allocate_model_id", side_effect=allocate),
+            patch("db.mongo_model_data.publish_model", side_effect=publish) as save,
+            patch.object(pipeline, "ModelLoader", side_effect=AssertionError("SQL publisher accessed")),
+        ):
+            excel.return_value.create_excel.side_effect = make_excel
+            dataset.write_files()
+        self.assertEqual(events, ["allocate", "excel", "publish"])
+        save.assert_called_once()
+
     def test_refinement_passes_cv_and_keeps_rebuilt_model(self):
         dataset = self.make_dataset(fs_previous_embedding=True)
         dataset.df_training = dataset.df_prediction = self.frame()
@@ -148,6 +237,35 @@ class RunDatasetRegressionTests(unittest.TestCase):
         self.assertIs(predict.call_args.args[1], dataset.df_prediction_ext)
         self.assertIs(dataset.df_external, dataset.df_prediction_ext)
         self.assertEqual(dataset.dataset_description_ext, "external fixture")
+
+    def test_external_dataset_auto_mapping_and_explicit_override(self):
+        self.assertEqual(self.make_dataset(dataset_name="KOC v1 modeling").dataset_name_ext, "KOC v1 external")
+        self.assertEqual(self.make_dataset(dataset_name="KOC v2 modeling").dataset_name_ext, "KOC v2 external")
+        self.assertIsNone(self.make_dataset(dataset_name="KOC v1 modeling", external_dataset_name=None).dataset_name_ext)
+        self.assertEqual(self.make_dataset(dataset_name="KOC v1 modeling", external_dataset_name="chosen external").dataset_name_ext, "chosen external")
+
+    def test_missing_external_dataset_fails_clearly_before_model_building(self):
+        dataset = self.make_dataset(dataset_name="KOC v2 modeling")
+        with (
+            patch.object(pipeline.du, "get_training_prediction_instances", return_value=(self.frame(), self.frame())),
+            patch.object(pipeline.du, "get_dataset_details", return_value=None),
+            patch.object(pipeline.ModelBuilder, "build_and_test_model") as build,
+        ):
+            with self.assertRaisesRegex(ValueError, "KOC v2 external.*external_dataset_name"):
+                dataset.run()
+        build.assert_not_called()
+
+    def test_legacy_missing_external_dataset_raises_before_training(self):
+        repository = SimpleNamespace(_is_project_repository=True, version="fixture-v1")
+        with (
+            patch.object(pipeline.du, "get_training_prediction_instances", return_value=(self.frame(), self.frame())),
+            patch.object(pipeline.du, "get_dataset_details", return_value=None),
+            patch.object(pipeline.rmdb.ModelBuilder, "build_and_test_model") as build,
+        ):
+            with self.assertRaisesRegex(ValueError, "KOC v2 external.*fixture-v1"):
+                pipeline.rmdb.run_dataset("KOC v2 modeling", "reg", embedding=["a", "b"],
+                                          cross_validate=False, run_AD=False, repository=repository)
+        build.assert_not_called()
 
     def test_selected_applicability_domains_reach_consensus_statistics(self):
         measures = ["measure one", "measure two"]

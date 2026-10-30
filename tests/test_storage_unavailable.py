@@ -24,7 +24,7 @@ class DependencyResponses(unittest.TestCase):
  def test_initializer_preserves_unavailability_and_missing(self):
   tree=ast.parse((ROOT/'model_ws_db_utilities.py').read_text());cls=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='ModelInitializer');fn=next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=='initModel');fn.decorator_list=[]
   cache=Mock();cache.ModelArtifactCacheUnavailableError=ModelArtifactCacheUnavailableError;cache.postgres_fallback_enabled.return_value=False;cache.read_model_snapshot.side_effect=ModelArtifactCacheUnavailableError('offline')
-  env={'model_cache':cache,'logging':Mock()};exec(compile(ast.Module(body=[fn],type_ignores=[]),'initializer','exec'),env)
+  env={'model_cache':cache,'logging':Mock(),'os':types.SimpleNamespace(getenv=lambda name,default=None:'postgres' if name=='PREDICTOR_DATA_BACKEND' else default)};exec(compile(ast.Module(body=[fn],type_ignores=[]),'initializer','exec'),env)
   with self.assertRaises(ModelArtifactCacheUnavailableError):env['initModel'](Mock(),1066)
   cache.read_model_snapshot.side_effect=None;cache.read_model_snapshot.return_value=None;self.assertIsNone(env['initModel'](Mock(),999999))
  def test_process_worker_propagates_storage_failure(self):

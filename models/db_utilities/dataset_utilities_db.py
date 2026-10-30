@@ -15,6 +15,22 @@ import numpy as np
 from utils import print_first_row
 from model_ws_db_utilities import getSession
 from models.ModelBuilder import Model
+from functools import wraps
+from inspect import signature
+
+
+def _project_data_reader(function):
+    """Keep explicit SQL sessions compatible while routing Mongo natively."""
+    @wraps(function)
+    def read(session, *args, **kwargs):
+        from db.project_data_store import is_mongo_repository
+        if is_mongo_repository(session):
+            from db import mongo_training_data
+            bound = signature(function).bind(session, *args, **kwargs)
+            bound.apply_defaults()
+            return getattr(mongo_training_data, function.__name__)(*bound.arguments.values())
+        return function(session, *args, **kwargs)
+    return read
 
 
     
@@ -67,6 +83,7 @@ def getSqlMappedDataPoints():
          AND r.fk_dsstox_snapshot_id = 4;
         """)
     
+@_project_data_reader
 def getMappedDatapoints(session, dataset_name):
     logging.info(f"Getting mapped datapoints for {dataset_name}")
     df_pv = pd.read_sql(getSqlMappedDataPoints(), con=session.get_bind(), params={"dataset_name": dataset_name})
@@ -80,6 +97,7 @@ def getMappedDatapoints(session, dataset_name):
 
     
     
+@_project_data_reader
 def get_dataset_details(session, dataset_name):
     """
     Gets m meta data (except training and test set tsvs).
@@ -121,6 +139,7 @@ def get_dataset_details(session, dataset_name):
 
 
 
+@_project_data_reader
 def get_training_ids(session, datasetName, descriptorSetName, splittingName):
 
 
@@ -154,6 +173,7 @@ def get_training_ids(session, datasetName, descriptorSetName, splittingName):
 
 
 # @timer    
+@_project_data_reader
 def get_training_prediction_instances(session, datasetName, descriptorSetName, splittingName):
 
 
@@ -222,6 +242,7 @@ def get_training_prediction_instances(session, datasetName, descriptorSetName, s
 
 
 
+@_project_data_reader
 def get_training_prediction_instances2(session, datasetName, descriptorService, splittingName):
     try:
         # Get descriptor headers
@@ -312,6 +333,7 @@ def get_training_prediction_instances2(session, datasetName, descriptorService, 
         logging.exception("An exception was thrown!")
         return None, None
 
+@_project_data_reader
 def get_external_instances(session, model: Model):
         # TODO: Finish implementation
         logging.debug("Getting model external set TSVs")
@@ -464,6 +486,7 @@ def make_cv_for_base_training(df_training_base, folds, id_col="ID", y_col="Prope
 
 
 
+@_project_data_reader
 def get_instances_excluding(
     session,
     datasetName,          # the dataset to load
@@ -542,6 +565,7 @@ def _generate_instance(chemical_id, qsar_property_value, descriptors):
         return f"{chemical_id}\t{qsar_property_value}\t{descriptors}\r\n"
 
 
+@_project_data_reader
 def get_descriptor_headers(session, descriptorSetName):
     """
     Fetch and parse descriptor headers for the given descriptor set.
@@ -574,6 +598,7 @@ def get_descriptor_headers(session, descriptorSetName):
     return descriptor_cols
 
 
+@_project_data_reader
 def get_instances(session, datasetName, descriptorSetName):
     """
     Returns a pandas DataFrame with columns:
@@ -636,6 +661,7 @@ def get_instances(session, datasetName, descriptorSetName):
 
 
 
+@_project_data_reader
 def getDatapointsLookup(session, datasetName):
     """
     Returns a pandas DataFrame with columns:
@@ -692,7 +718,7 @@ def getDatapointsLookup(session, datasetName):
 
 
 
-def add_model_prediction_to_df(df, model_id, pred_name, add_squared_column=True):
+def add_model_prediction_to_df(df, model_id, pred_name, add_squared_column=True, repository=None):
     """
     #adds model prediction as a descriptor column    
     """
@@ -702,7 +728,7 @@ def add_model_prediction_to_df(df, model_id, pred_name, add_squared_column=True)
     from model_ws_utilities import call_do_predictions_from_df
     
     mi = ModelInitializer()
-    model = mi.init_model(model_id)
+    model = mi.init_model(model_id, repository=repository) if repository is not None else mi.init_model(model_id)
     json_test_set_kow = call_do_predictions_from_df(df, model)
     test_set_kow = json.loads(json_test_set_kow)
     
@@ -719,36 +745,28 @@ def add_model_prediction_to_df(df, model_id, pred_name, add_squared_column=True)
     return df
 
 
-def getLogKowPredictionsForDataset():
-    dataset_name = "KOC v1 modeling"
-    session = getSession()
-    descriptor_set_name = "WebTEST-default"
-    splitting_name = "RND_REPRESENTATIVE"
-    df_training, df_prediction = get_training_prediction_instances(session, dataset_name, descriptor_set_name, splitting_name)
+def _dataset_with_logp(dataset_name, repository=None, backend=None):
+    from db.project_data_store import get_project_repository, is_mongo_repository
+    session = repository if repository is not None else get_project_repository(backend=backend)
+    if session is None:
+        session = getSession()
+    try:
+        df_training, df_prediction = get_training_prediction_instances(session, dataset_name, "WebTEST-default", "RND_REPRESENTATIVE")
+        pinned = session if is_mongo_repository(session) else None
+        df_prediction = add_model_prediction_to_df(df_prediction, "1069", "LOGP_Martin", repository=pinned)
+        df_training = add_model_prediction_to_df(df_training, "1069", "LOGP_Martin", repository=pinned)
+        return df_training, df_prediction
+    finally:
+        if repository is None and hasattr(session, "close"):
+            session.close()
 
-    model_id = str(1069)
-    pred_name = 'LOGP_Martin'
 
-    df_prediction = add_model_prediction_to_df(df_prediction, model_id, pred_name)
-    df_training = add_model_prediction_to_df(df_training, model_id, pred_name)
-
-    return df_training, df_prediction
+def getLogKowPredictionsForDataset(repository=None, backend=None):
+    return _dataset_with_logp("KOC v1 modeling", repository=repository, backend=backend)
 
 
-def getBcfPredictionsForDataset():
-    dataset_name = "exp_prop_BCF_v1_modeling"
-    session = getSession()
-    descriptor_set_name = "WebTEST-default"
-    splitting_name = "RND_REPRESENTATIVE"
-    df_training, df_prediction = get_training_prediction_instances(session, dataset_name, descriptor_set_name, splitting_name)
-
-    model_id = str(1069)
-    pred_name = 'LOGP_Martin'
-
-    df_prediction = add_model_prediction_to_df(df_prediction, model_id, pred_name)
-    df_training = add_model_prediction_to_df(df_training, model_id, pred_name)
-
-    return df_training, df_prediction
+def getBcfPredictionsForDataset(repository=None, backend=None):
+    return _dataset_with_logp("exp_prop_BCF_v1_modeling", repository=repository, backend=backend)
 
 
 if __name__ == '__main__':

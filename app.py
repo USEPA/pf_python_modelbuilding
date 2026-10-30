@@ -118,7 +118,8 @@ _metadata = None
 
 def get_metadata():
     global _metadata
-    if _metadata is None:
+    pinned_source = os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo" and bool(os.getenv("PREDICTOR_DATA_VERSION"))
+    if _metadata is None or pinned_source:
         model_ids = list(METADATA_MODEL_IDS)
         model_details_array = collect_model_details_for_metadata(model_ids)
         model_details_array = [
@@ -132,9 +133,9 @@ def get_metadata():
             version=get_version(),
             endpoints=model_details_array
         )
-        if len(model_details_array) == len(model_ids):
+        if len(model_details_array) == len(model_ids) and not pinned_source:
             _metadata = metadata
-        else:
+        elif len(model_details_array) != len(model_ids):
             logging.warning(
                 "Metadata endpoints incomplete; not caching response expected=%s actual=%s",
                 len(model_ids),
@@ -163,6 +164,8 @@ def get_file(type_id: int = None, model_id: int = None):
 
     try:
         raw_bytes, file_name, mime_type = gmf.fetch_model_file(model_id=model_id, type_id=type_id)
+    except (gmf.model_cache.ModelArtifactCacheUnavailableError, gmf.ProjectDataUnavailableError):
+        return JSONResponse({"error": "Model storage is temporarily unavailable"}, status_code=503)
     except FileNotFoundError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
     except ValueError as e:

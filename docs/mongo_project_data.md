@@ -1,0 +1,180 @@
+# Mongo project data
+
+MongoDB is the default source for model building and experimental reports
+(`PREDICTOR_DATA_BACKEND=mongo`). PostgreSQL is needed for the initial import or
+explicit legacy administration, rather than normal training.
+
+## Stored data and readers
+
+The importer copies every field of the reviewed source tables into permanent
+`pf_project_` collections. For the selected `qsar_2026_05_06` source, the import
+scope contains 45 tables in `qsar_datasets`, `qsar_descriptors`, `qsar_models`
+and `exp_prop`.
+The code's allowlist also recognizes optional tables from other project database
+revisions; the import manifest records the exact tables actually present.
+Unknown tables require allowlist review before an import can start.
+
+Four derived output tables are excluded:
+
+- `qsar_models.qsar_predicted_neighbors`
+- `qsar_models.qsar_predicted_ad_estimates`
+- `qsar_models.prediction_reports`
+- `qsar_models.predictions_dashboard`
+
+Source rows retain their IDs, foreign keys and original fields. Collections are
+named `pf_project_<schema>__<table>`; documents contain `version`, stable `ordinal`
+and the encoded `row`. Native Python readers implement dataset, descriptor,
+splitting, contributor, source, parameter and DSSTox joins. They preserve SQL
+join multiplicity, target values, descriptor order and the original five CV
+splits. Primary-CID chemical mapping and contributor mapping remain separate.
+
+`RunDataset` and `run_model_building_db.run_dataset` use the repository for
+training/test/external data, CV and report metadata. Feature selection,
+importance, GA, RFE/SFS, outlier filtering and applicability-domain calculations
+consume those DataFrames. Optional LOGP features load their pretrained model
+from the same repository version. Excel generation and experimental JSON/HTML
+use native Mongo readers.
+
+Stored embeddings can be read by model ID from Mongo, or passed as an explicit
+descriptor list. The optional `folder_embedding` argument continues to load a
+local `data/models/.../results.json`; locally generated files are outside the
+PostgreSQL import.
+
+New models use `pf_project_models`, `pf_project_model_chunks` and
+`pf_project_counters`. Publication allocates an ID, builds the Excel file, writes
+model/artifact chunks, then makes a complete publication visible. Model snapshots
+carry `_project_data_version` so subsequent reports can load matching source
+records. Prediction and model artifact caches retain their existing collections;
+they are derived data and are separate from the permanent source store.
+
+`write_to_db=False` is the training default. It still reads a verified source
+repository and writes local CSV/plots/JSON/Excel, but skips model ID allocation
+and Mongo publication. Pass `write_to_db=True` to publish the completed model.
+
+## Configuration
+
+Supply connection settings through the process environment. The migration CLI
+does not read credential files or print credentials.
+For a local Python session, load the checkout's `.env` before importing the
+training code; Docker/deployment environments supply the same variables directly.
+Mongo mode requires no `POSTGRES_*` settings.
+
+| Variable | Purpose/default |
+| --- | --- |
+| `PREDICTOR_DATA_BACKEND` | `mongo` by default; `postgres` selects legacy SQL paths |
+| `PREDICTOR_DATA_VERSION` | Optional immutable import version; otherwise use the active version |
+| `MONGO_HOST`, `MONGO_PORT` | Mongo host(s), default `localhost:27017` |
+| `MONGO_DATABASE` | Database, default `predictor` |
+| `MONGO_USER`, `MONGO_PASSWORD` | Optional authentication; set both together |
+| `MONGO_AUTH_SOURCE` | Authentication database, default `admin` |
+| `MONGO_PROJECT_COMPRESSORS` | Negotiated wire compression, default `zlib`; empty disables it |
+| `PROJECT_ROOT` | Checkout/output root used by model-building scripts |
+| `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_DB` | Required for source inventory/import only |
+| `POSTGRES_PORT` | Source port, default `5432` |
+| `POSTGRES_PASSWORD`, `POSTGRES_SSLMODE` | Optional source connection settings |
+| `POSTGRES_MIGRATION_LOCK_TIMEOUT_MS` | Source lock timeout, default `5000` |
+| `POSTGRES_MIGRATION_STATEMENT_TIMEOUT_MS` | Source statement timeout, default `600000` |
+
+Permanent source access is independent of model artifact/prediction cache flags.
+Disabling a cache does not disable the project repository. Mongo mode does not
+silently fall back to PostgreSQL when project data are unavailable.
+
+## Import, verify and activate
+
+Run in the project runtime with `pymongo` and `psycopg2` installed, after supplying
+the source and Mongo environment settings. The selected source database is
+`qsar_2026_05_06`; verify it through the inventory before writing.
+
+```sh
+# Inventory only: source reads, no Mongo writes.
+python scripts/migrate_project_data_to_mongo.py
+
+# Stage a new immutable version. Existing active data remain selected.
+python scripts/migrate_project_data_to_mongo.py --write --version project-20261030 --batch-size 10000
+
+# Verify every staged row and blob against the captured source count/hash.
+python scripts/migrate_project_data_to_mongo.py --verify --version project-20261030 --progress
+
+# Select the verified version for new repository instances.
+python scripts/migrate_project_data_to_mongo.py --activate --version project-20261030
+```
+
+Verification and activation of an existing version require only Mongo access.
+`--write --verify --activate` can combine these steps, but activation still
+requires successful verification. `--batch-size` controls streaming batches;
+large model bytes/files use one source row at a time.
+
+The source connection uses a read-only repeatable-read transaction and server
+cursors. Each table is read in deterministic order within that snapshot. Import
+computes exact counts and ordered SHA-256 content hashes while streaming rows;
+verification rereads Mongo, validates blob checksums and compares those counts
+and hashes with the captured source manifest. No SQL data are written.
+
+## Versions and lossless values
+
+`pf_project_imports` tracks `importing` and `verified` versions.
+`pf_project_active` contains the active-version pointer. Incomplete versions
+cannot serve training or reports. Activation updates one pointer atomically;
+already-open repositories remain pinned to their original version. A prior
+verified version can be selected again with `--activate --version <previous>`.
+Confirmed corruption on re-verification marks a version `invalid`, preventing
+activation and new readers; a temporary connection error does not invalidate it.
+
+An interrupted import is restarted under a **new** version and source snapshot.
+Existing version names cannot be reused, preventing partial data from different
+snapshots being mixed. The importer does not remove existing versions or caches.
+
+Tagged encoding preserves `Decimal`, microsecond timestamps/time zones,
+dates/times/intervals, UUIDs, nested JSON, binary values and nonfinite floats.
+Encoded values larger than 4 MiB are stored through 8 MiB chunks with length and SHA-256
+checks; large documents are split before Mongo's document-size limit. Readers
+decode source values automatically, rather than exposing storage tags to model
+code.
+
+For a pinned training run:
+
+```python
+from dotenv import load_dotenv
+load_dotenv(".env")
+
+from db.project_data_store import get_project_repository
+from models.RunDataset import RunDataset
+
+repository = get_project_repository(version="project-20261030")
+try:
+    model = RunDataset(
+        dataset_name="<existing dataset name>",
+        qsar_method="reg",
+        repository=repository,
+        write_to_db=True,
+    ).run()
+finally:
+    repository.close()
+```
+
+## Compatibility and source-specific checks
+
+Raw split-generation/repair scripts and old direct SQL plot/file/statistics
+administration remain legacy utilities. They are not called by the Mongo-backed
+training/reporting pipeline and should be used only with an explicit PostgreSQL
+session. New model publication and Excel/statistics updates use the permanent
+Mongo model store.
+
+New KOC training automatically matches dataset versions: `KOC v1 modeling` uses
+`KOC v1 external`, and v2 uses `KOC v2 external`. Both training entry points
+accept `external_dataset_name="auto"` (default), an explicit dataset name, or
+`None` to disable external validation. A missing selected dataset raises a clear
+error before fitting a model.
+
+The May 6 source contains `KOC v1 external` and lacks `KOC v2 external`.
+Five existing model records nevertheless reference the absent v2 set. Import
+preserves these source references; it does not silently retarget already-built
+models to v1. Those existing records need an explicit source-data decision before
+complete external reports can be regenerated.
+
+Migration validation should compare native SQL/Mongo training/test/CV/external
+frames and experimental record multisets, then run training and Excel generation
+with PostgreSQL connection creation disabled. The repository tests include
+continuous, binary and ternary targets, duplicate rows, missing descriptor
+vectors, primary/contributor identity distinctions, both CV modes and publication
+ordering.

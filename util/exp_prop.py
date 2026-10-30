@@ -516,17 +516,25 @@ def get_exp_data(sids, properties=None):
     :param sids:
     :param properties: what properties to return TODO
     """
-    from util.database_utilities import getSession
-    session = getSession()
+    from db.project_data_store import get_project_repository
+    session = get_project_repository()
+    if session is None:
+        from util.database_utilities import getSession
+        session = getSession()
     try:
         return fetch_property_values_grouped_by_chemical(session, sids)
     finally:
-        session.close()
+        if hasattr(session, "close"):
+            session.close()
 
 
 from collections import defaultdict
 
 def fetch_property_values(session, dtxsids):
+    from db.project_data_store import is_mongo_repository
+    if is_mongo_repository(session):
+        from db.mongo_report_data import query_experimental_api_rows
+        return query_experimental_api_rows(session, dtxsids)
     from sqlalchemy import text
     main_sql = text("""
         select
@@ -595,6 +603,32 @@ def fetch_parameters_by_property_value_id(session, prop_value_ids):
     if not prop_value_ids:
         return {}
 
+    from db.project_data_store import is_mongo_repository
+    if is_mongo_repository(session):
+        from db.mongo_report_data import query_parameter_rows
+        rows = [{**row, "fk_property_value_id": row["prop_value_id"], "abbreviation": row["value_units"]}
+                for row in query_parameter_rows(session, prop_value_ids, require_unit=True)]
+    else:
+        rows = _fetch_parameter_rows_postgres(session, prop_value_ids)
+
+    param_map = defaultdict(dict)
+    for r in rows:
+        prop_value_id = r["fk_property_value_id"]
+        parameter_name = r["parameter_name"]
+        param_map[prop_value_id][parameter_name] = {
+            "parameter_id": r["parameter_id"],
+            "value_unit": r["abbreviation"],
+            "value_text": r["value_text"],
+            "value_point_estimate": r["value_point_estimate"],
+            "value_min": r["value_min"],
+            "value_max": r["value_max"],
+            "value_error": r["value_error"],
+            "value_qualifier": r["value_qualifier"]
+        }
+    return param_map
+
+
+def _fetch_parameter_rows_postgres(session, prop_value_ids):
     from sqlalchemy import text
     param_sql = text("""
         select
@@ -616,26 +650,8 @@ def fetch_parameters_by_property_value_id(session, prop_value_ids):
         where pv.fk_property_value_id = any(:prop_value_ids)
     """)
 
-    param_map = defaultdict(dict)
-
     result = session.execute(param_sql, {"prop_value_ids": prop_value_ids})
-    for row in result:
-        r = dict(row._mapping)
-        prop_value_id = r["fk_property_value_id"]
-        parameter_name = r["parameter_name"]
-
-        param_map[prop_value_id][parameter_name] = {
-            "parameter_id": r["parameter_id"],
-            "value_unit": r["abbreviation"],
-            "value_text": r["value_text"],
-            "value_point_estimate": r["value_point_estimate"],
-            "value_min": r["value_min"],
-            "value_max": r["value_max"],
-            "value_error": r["value_error"],
-            "value_qualifier": r["value_qualifier"]
-        }
-
-    return param_map
+    return [dict(row._mapping) for row in result]
 
 def fetch_property_values_grouped_by_chemical(session, dtxsids):
     '''

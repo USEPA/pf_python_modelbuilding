@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import pandas as pd
 
 import model_ws_db_utilities as runtime
+from db.project_data_store import ProjectDataUnavailableError
 
 
 MODEL_ID = 1066
@@ -51,6 +52,10 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
         runtime._REPORT_ENRICHMENT_BACKOFF.clear()
         self.addCleanup(runtime._REPORT_ENRICHMENT_BACKOFF.clear)
         self._start(patch.dict(runtime.models, {}, clear=True))
+        self._start(patch(
+            "db.project_data_store.get_project_repository",
+            side_effect=ProjectDataUnavailableError("Permanent report source unavailable in this cache-only fixture"),
+        ))
         self._start(patch.object(runtime.model_cache, "model_artifact_cache_enabled", return_value=True))
         self.read_details = self._start(patch.object(
             runtime.model_cache, "read_model_details", side_effect=self._read_details,

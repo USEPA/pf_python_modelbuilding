@@ -34,6 +34,7 @@ from models.EmbeddingFromImportance import perform_iterative_recursive_feature_e
 from models.EmbeddingFromImportance import perform_iterative_sequential_feature_selection as run_sfs
 from applicability_domain import applicability_domain_utilities as adu
 from models import make_test_plots as mtp
+from db.project_data_store import get_project_repository, is_mongo_repository
 
 PROJECT_ROOT = os.getenv("PROJECT_ROOT")
 
@@ -43,6 +44,13 @@ FEATURE_SELECTION_METHOD_IMPORTANCE = "Importance"
 
 SNAPSHOT_ID = 4
 DUPLICATE_STRATEGY = "id_suffix"
+
+
+def _data_backend(backend=None):
+    selected = (backend or os.getenv("PREDICTOR_DATA_BACKEND", "mongo")).strip().lower()
+    if selected not in {"mongo", "postgres"}:
+        raise ValueError("PREDICTOR_DATA_BACKEND must be mongo or postgres")
+    return selected
 
 
 class StaticHelpers:
@@ -71,11 +79,10 @@ class StaticHelpers:
                 seriesNameTrain=training_label, seriesNameTest="Test Set")
     
     @staticmethod
-    def getEngine(connect_args: Optional[dict] = {}) -> Engine:
-        """Create SQLAlchemy engine for PostgreSQL connection.
+    def getEngine(connect_args: Optional[dict] = None, backend=None) -> Engine:
+        """Create an engine only for the explicit PostgreSQL backend.
 
-        Uses environment variables for database credentials:
-            DEV_QSAR_USER, DEV_QSAR_PASS, DEV_QSAR_HOST, DEV_QSAR_PORT, DEV_QSAR_DATABASE
+        PostgreSQL credentials come from POSTGRES_USER/PASSWORD/HOST/PORT/DB.
 
         Args:
             connect_args: Additional arguments to pass to URL.create(). Defaults to empty dict.
@@ -83,27 +90,23 @@ class StaticHelpers:
         Returns:
             Engine: SQLAlchemy engine configured for PostgreSQL connection.
         """
+        if _data_backend(backend) == "mongo":
+            return None
         connect_url = URL.create(
-            # drivername='postgresql+psycopg2',
-            # username=os.getenv('DEV_QSAR_USER'),
-            # password=os.getenv('DEV_QSAR_PASS'),
-            # host=os.getenv('DEV_QSAR_HOST', 'localhost'),
-            # port=os.getenv('DEV_QSAR_PORT', 5432),
-            # database=os.getenv('DEV_QSAR_DATABASE'),
             drivername='postgresql+psycopg2',
             username=os.getenv('POSTGRES_USER'),
             password=os.getenv('POSTGRES_PASSWORD'),
             host=os.getenv('POSTGRES_HOST', 'localhost'),
             port=os.getenv('POSTGRES_PORT', 5432),
             database=os.getenv('POSTGRES_DB'),
-            **connect_args
+            **(connect_args or {})
         )
         engine = create_engine(connect_url, echo=False)
 
         return engine
 
     @staticmethod
-    def getSession(engine: Engine = None) -> Session:
+    def getSession(engine: Engine = None, backend=None, repository=None) -> Session:
         """Create SQLAlchemy session for database queries.
 
         Args:
@@ -112,8 +115,12 @@ class StaticHelpers:
         Returns:
             Session: SQLAlchemy session object for executing queries.
         """
+        if repository is not None:
+            return repository
+        if engine is None and _data_backend(backend) == "mongo":
+            return get_project_repository(backend="mongo")
         if engine is None:
-            engine = RunDataset.getEngine()
+            engine = RunDataset.getEngine(backend="postgres")
         Session = sessionmaker(bind=engine)
         session = Session()
         return session
@@ -128,6 +135,8 @@ class StaticHelpers:
 
     @staticmethod
     def ensure_static_session(session):
+        if is_mongo_repository(session):
+            return session
         try:
             # cheap no-op to force a DB round trip
             session.execute(text("SELECT 1"))
@@ -137,7 +146,7 @@ class StaticHelpers:
                 session.close()
             except Exception:
                 pass
-            return RunDataset.getSession()
+            return RunDataset.getSession(backend="postgres")
     
     @staticmethod
     def build_output_subfolder(params, folder_embedding=None, logp_columns=None, include_feature_count=False):
@@ -906,10 +915,22 @@ class RunDataset(StaticHelpers):
             subfolder=None,
             save_initial_dfs=False,
             outlier_filter_methods=None,
-            include_feature_count_in_subfolder=False
+            include_feature_count_in_subfolder=False,
+            backend=None,
+            repository=None,
+            data_version=None,
+            external_dataset_name="auto",
         ):
         self.engine = None
         self.session = None
+        self.backend = "mongo" if repository is not None and is_mongo_repository(repository) and backend is None else _data_backend(backend)
+        self.repository = repository
+        self.data_version = data_version
+        self.external_dataset_name = external_dataset_name
+        if repository is not None and not is_mongo_repository(repository):
+            raise TypeError("repository must be a Mongo project repository")
+        if repository is not None and self.backend != "mongo":
+            raise ValueError("A Mongo repository cannot use the postgres backend")
         self.cv = 5
         self.df_cv_dict = None
         self.df_pred_cv = None
@@ -943,8 +964,12 @@ class RunDataset(StaticHelpers):
 
     def post_init(self):
         # Initialize database engine and session
-        self.engine = self.engine or self.getEngine()
-        self.session = self.session or self.getSession(self.engine)
+        if self.backend == "mongo":
+            self.repository = self.repository or get_project_repository(backend="mongo", version=self.data_version)
+            self.session = self.repository
+        else:
+            self.engine = self.engine or self.getEngine(backend="postgres")
+            self.session = self.session or self.getSession(self.engine, backend="postgres")
         self.current_user_id = self.get_current_user_id()
         if not self.user:
             self.user = self.current_user_id
@@ -1004,7 +1029,9 @@ class RunDataset(StaticHelpers):
         self.df_prediction_ext = None
         self.dataset_name_ext = None
     
-        if self.dataset_name == 'KOC v1 modeling' or self.dataset_name == 'KOC v2 modeling':
+        if self.dataset_name == 'KOC v1 modeling':
+            self.dataset_name_ext = 'KOC v1 external'
+        elif self.dataset_name == 'KOC v2 modeling':
             self.dataset_name_ext = 'KOC v2 external'
         elif self.dataset_name == 'ECOTOX_2024_12_12_96HR_Fish_LC50_v3a modeling':
             self.dataset_name_ext = 'QSAR_Toolbox_96HR_Fish_LC50_v3 modeling'    
@@ -1014,6 +1041,9 @@ class RunDataset(StaticHelpers):
             self.dataset_name_ext = "exp_prop_BCF_v1_external"
         elif self.dataset_name == 'exp_prop_RBIODEG_RIFM_CHEMREG':
             self.dataset_name_ext = 'exp_prop_RBIODEG_301F v1 modeling' # use ECHA data as external set to see if works ok
+
+        if self.external_dataset_name != "auto":
+            self.dataset_name_ext = self.external_dataset_name
 
         # Ensure logp_columns is a list
         if self.logp_columns is not None:
@@ -1035,6 +1065,8 @@ class RunDataset(StaticHelpers):
         self.folder_path_path.mkdir(parents=True, exist_ok=True)
 
     def ensure_session(self) -> Session:
+        if is_mongo_repository(self.session):
+            return self.session
         session = self.session
         try:
             # cheap no-op to force a DB round trip
@@ -1045,7 +1077,7 @@ class RunDataset(StaticHelpers):
                 session.close()
             except Exception:
                 pass
-            session = RunDataset.getSession(self.engine)
+            session = RunDataset.getSession(self.engine, backend="postgres")
             self.session = session
             return session
     
@@ -1158,7 +1190,7 @@ class RunDataset(StaticHelpers):
         self.df_external = None
         if self.dataset_name_ext is not None:
             self.ensure_session()
-            self.dataset_description_ext = du.get_dataset_details(self.session, self.dataset_name_ext).get('dataset_description')
+            self.dataset_description_ext = rmdb._external_dataset_details(self.session, self.dataset_name_ext).get('dataset_description')
 
             self.ensure_session()
             df_prediction_ext = du.get_instances_excluding(self.session, self.dataset_name_ext, self.dataset_name, self.descriptor_set_name)
@@ -1220,7 +1252,8 @@ class RunDataset(StaticHelpers):
                 self.df_prediction,
                 self.cross_validate,
                 self.df_cv_dict,
-                df_external=self.df_external
+                df_external=self.df_external,
+                repository=self.repository,
             )
             self.df_external = df_prediction_ext.copy() if df_prediction_ext is not None else None
             self.df_prediction_ext = self.df_external
@@ -1434,8 +1467,11 @@ class RunDataset(StaticHelpers):
 
     def append_info_to_model_object(self):
         session = self.ensure_session()
+        if is_mongo_repository(session):
+            self.model._project_data_version = session.version
         dataset_info = du.get_dataset_details(session, self.dataset_name)
-        dsstox_mapping_strategy = json.loads(dataset_info["dsstox_mapping_strategy"])
+        strategy = dataset_info["dsstox_mapping_strategy"]
+        dsstox_mapping_strategy = strategy if isinstance(strategy, dict) else json.loads(strategy)
 
         if dataset_info.get("property_name") is None:
             print("propertyName is None, need to set name_ccd column for property in properties table")
@@ -1563,7 +1599,27 @@ class RunDataset(StaticHelpers):
         StaticHelpers.write_prediction_csvs(self.df_pred_test, self.df_pred_ext, self.folder_path)
         StaticHelpers.write_plots(self.df_pred_test, self.model, self.df_pred_cv, self.folder_path, self.df_pred_training)
 
-        if self.write_to_db:
+        if is_mongo_repository(self.session):
+            if self.write_to_db:
+                from db.mongo_model_data import allocate_model_id
+                self.model.modelId = allocate_model_id(self.repository, self.model)
+                self.results_dict["model_details"]["modelId"] = self.model.modelId
+            mdo = ModelDataObjects(
+                model=self.model, df_pv=self.df_pv, df_gmd=self.df_dps,
+                df_gmd_external=self.df_dps_ext, repository=self.repository,
+            )
+            ModelToExcel(mdo, self.detailed_summary_path).create_excel()
+            if self.write_to_db:
+                from db.mongo_model_data import publish_model
+                files = {2: Path(self.detailed_summary_path)}
+                files.update({
+                    type_id: file_path for type_id, file_path in {
+                        3: Path(self.folder_path) / "scatter_plot.png",
+                        4: Path(self.folder_path) / "histogram.png",
+                    }.items() if file_path.is_file()
+                })
+                publish_model(self.repository, self.model, self.results_dict, files=files)
+        elif self.write_to_db:
             self.ensure_session()
             ml = ModelLoader(self.session)
             ml.load_model(self.user, self.model, self.results_dict, self.df_pred_training, self.df_pred_test, self.df_pred_cv, self.folder_path, df_pred_external=self.df_pred_ext)

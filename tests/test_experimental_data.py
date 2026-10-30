@@ -15,6 +15,7 @@ class FakeSQLAlchemyError(Exception):
 
 class ExperimentalDataTests(TestCase):
     def setUp(self):
+        patch.dict(os.environ, {"PREDICTOR_DATA_BACKEND": "postgres"}).start()
         self.resolver = patch.object(
             helpers.SearchAPI, "call_resolver_get",
             return_value=([{"chemical": {"sid": "DTXSID9020584"}}], 200),
