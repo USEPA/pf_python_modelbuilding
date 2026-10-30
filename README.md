@@ -5,6 +5,12 @@ artifacts and build pipeline. Use Python 3.12, matching [Dockerfile](Dockerfile)
 and [requirements.txt](requirements.txt). Initialize the shared helper submodule
 and fetch real Git LFS objects before building.
 
+Model building, experimental reports and model publication use permanent,
+versioned Mongo data by default. Dataset records, descriptors, splits, model
+bytes and report files are stored separately from disposable prediction caches.
+See [Mongo configuration and migration](docs/mongo_project_data.md) and the
+[verified import record](docs/mongo_import_20261030.json).
+
 ```sh
 git submodule update --init --recursive
 git lfs pull

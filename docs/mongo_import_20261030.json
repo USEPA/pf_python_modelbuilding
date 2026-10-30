@@ -1,0 +1,317 @@
+{
+  "version": "qsar-20260506-20261030-v2",
+  "status": "active",
+  "source": {
+    "host": "192.168.1.4",
+    "database": "qsar_2026_05_06",
+    "read_only": true,
+    "snapshot": "00000198-00000822-1"
+  },
+  "destination": {
+    "database": "predictor",
+    "collection_prefix": "pf_project_"
+  },
+  "table_count": 45,
+  "row_count": 18976708,
+  "canonical_sort_keys": {
+    "count": 81156,
+    "sha256": "adc53f27e978a8322a58a4a1a9cafd2eecad84afbb4742e320c845d2d979d69b"
+  },
+  "tables": [
+    {
+      "count": 23843,
+      "sha256": "67c9cfb4312aca513219abb3e2c3602d5e163ce4430a7aee3d2ec6c92c0cd9b7",
+      "table": "exp_prop.literature_sources"
+    },
+    {
+      "count": 3187733,
+      "sha256": "ad2d1ada3a98ed840c803ba806aceaf7c17c0cc9166dd1b66577ec66a246cb16",
+      "table": "exp_prop.parameter_values"
+    },
+    {
+      "count": 51,
+      "sha256": "c2a3a6067e7375a593441304a21cfca66369501ef7c7b4cdc046c7ef046bfabc",
+      "table": "exp_prop.parameters"
+    },
+    {
+      "count": 51,
+      "sha256": "996acab6033e2da3638d5796224281625957f043799e05610ef333cf81b06406",
+      "table": "exp_prop.parameters_acceptable_units"
+    },
+    {
+      "count": 45,
+      "sha256": "a09fa7fd80beed41a9370e12e3dc7d14b641e628daf9e23ae30416abe3bd6df8",
+      "table": "exp_prop.properties"
+    },
+    {
+      "count": 84,
+      "sha256": "bf89ced346dd251f4cb1d70829b4314f9a0487044fd3c9a02a644c757351063a",
+      "table": "exp_prop.properties_acceptable_parameters"
+    },
+    {
+      "count": 63,
+      "sha256": "7293227df1491a90cc4e21ad5e2269f2a6e2a54ec7cb6e590666ea1d0957075c",
+      "table": "exp_prop.properties_acceptable_units"
+    },
+    {
+      "count": 14,
+      "sha256": "868b3b4c0b791d9e7763f98c6ee310dbbe9954419e70ac7c5a77fb430ec86ff4",
+      "table": "exp_prop.properties_in_categories"
+    },
+    {
+      "count": 2,
+      "sha256": "73f8a1da8c4958ac1894c503ae40f45cd87a790c62a6810335418c571f3a715c",
+      "table": "exp_prop.property_categories"
+    },
+    {
+      "count": 3533217,
+      "sha256": "b585350eb306f6f1556876dd5bcbc75d7722367c2d80f1761e77094a967617b8",
+      "table": "exp_prop.property_values"
+    },
+    {
+      "count": 147,
+      "sha256": "92491c9d05ea2c81b29b93f4cee385997c6ce580fb63b8c5b177f4a7794a2571",
+      "table": "exp_prop.public_sources"
+    },
+    {
+      "count": 1944679,
+      "sha256": "fbfa4413830a7f13dfb5391689181a5fb8354f88df57a328d199b7bcc2f93d95",
+      "table": "exp_prop.source_chemicals"
+    },
+    {
+      "count": 45,
+      "sha256": "4adc93f29fd68dd947993610da729b95a680e10179f1526fd246d426519dbf12",
+      "table": "exp_prop.units"
+    },
+    {
+      "count": 1749133,
+      "sha256": "497ee9a65d49c3ce77cfadc0d2c3c56a7856d8f54bf62d7e4a3579cdbe9d9652",
+      "table": "qsar_datasets.data_point_contributors"
+    },
+    {
+      "count": 589717,
+      "sha256": "6dcdf4d5254f9db8ddc4486f2f6497ff01de5d4c4231184dfaee5af47a434304",
+      "table": "qsar_datasets.data_points"
+    },
+    {
+      "count": 1430100,
+      "sha256": "e561bbabfc7dc1914a8287e8a5221af12e6983a19e34b3ae7da5d8af1fd3f4ec",
+      "table": "qsar_datasets.data_points_in_splittings"
+    },
+    {
+      "count": 255,
+      "sha256": "00d4ab4e487aadadc0f9a77c521dea9acbc7fcd77889fea6837ca01605483d48",
+      "table": "qsar_datasets.datasets"
+    },
+    {
+      "count": 6,
+      "sha256": "999fd8745230cb45b96ae3705ec3e863cc1b792b78fc535994deaf6770f7d23e",
+      "table": "qsar_datasets.datasets_in_cheminformatics_modules"
+    },
+    {
+      "count": 26,
+      "sha256": "7fcee25332b18a8561927d2b2065e9fde489eefa9d6f5dcceeff1cbacf3c64b5",
+      "table": "qsar_datasets.datasets_in_dashboard"
+    },
+    {
+      "count": 62,
+      "sha256": "fbb08102939df9f1c51a7810f6d2cc6aab7d83cd3e3696550ef6f3ce94bd073e",
+      "table": "qsar_datasets.properties"
+    },
+    {
+      "count": 61,
+      "sha256": "f6f948d40128af13e33d9f4fdcdb9551b266d83a815cf3223543ecfbee66dace",
+      "table": "qsar_datasets.properties_in_categories"
+    },
+    {
+      "count": 10,
+      "sha256": "22548e8c108fb7e2de4c41e1a43fe58a063dcbf52bb2a9a856ae79ae3858a015",
+      "table": "qsar_datasets.property_categories"
+    },
+    {
+      "count": 43,
+      "sha256": "c98e93d0e82452112ca31580a2f59fdb9e91a444600afe17db8f1b78f122827b",
+      "table": "qsar_datasets.splittings"
+    },
+    {
+      "count": 38,
+      "sha256": "85b6ef0eec729dbf7e955bbec9500d0af393287d65a1a10fbc1e272c34adbcf5",
+      "table": "qsar_datasets.units"
+    },
+    {
+      "count": 262278,
+      "sha256": "b1d0559ffb20e04cb8f0215bd9680516d5c9abe010d2107362bced148d3ca4cb",
+      "table": "qsar_descriptors.compounds"
+    },
+    {
+      "count": 8,
+      "sha256": "d781e89cba0c3f4dd9482a40404d44293633db86f7b15cbe635300baa1cb888c",
+      "table": "qsar_descriptors.descriptor_sets"
+    },
+    {
+      "count": 396692,
+      "sha256": "d4887f487a441d79168b1217f4122e3d1f8657e2cf00654584e2ac45278c7769",
+      "table": "qsar_descriptors.descriptor_values"
+    },
+    {
+      "count": 10,
+      "sha256": "b0c330fb2d40948d4721cf622e1410ce906829882ebb273af56f2bd4d656282b",
+      "table": "qsar_models.ad_methods"
+    },
+    {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "table": "qsar_models.config"
+    },
+    {
+      "count": 249,
+      "sha256": "2d35aa7f87c3227ccbddab5ae70aad05f4c25da62e4800456cdcb8a66a5bd2ad",
+      "table": "qsar_models.descriptor_embeddings"
+    },
+    {
+      "count": 199854,
+      "sha256": "d4f5561cdcbc2a604b2d80d9a9f736928b7f91fa570ae99dd89ca25766b4619b",
+      "table": "qsar_models.dsstox_other_casrns"
+    },
+    {
+      "count": 5122821,
+      "sha256": "7c5d82f43b9807b637453167e7a727a206027c9bcd15f8e89639410e15fb1096",
+      "table": "qsar_models.dsstox_records"
+    },
+    {
+      "count": 4,
+      "sha256": "3e9aafac56ad9a33a82e4702c23ddeecf57d8f13fe4be710d0adbab1c4d1be7d",
+      "table": "qsar_models.dsstox_snapshots"
+    },
+    {
+      "count": 5,
+      "sha256": "6f65e17e182e3d0b30b72ab967d9cc4261161f58a57ac5e93c0e175e5776d72a",
+      "table": "qsar_models.file_types"
+    },
+    {
+      "count": 33,
+      "sha256": "ac83eeab38eb87d0c55b6fd32ebe768b6af15b9c7540cb26ded9bbcbd7d6f53e",
+      "table": "qsar_models.methods"
+    },
+    {
+      "count": 119,
+      "sha256": "f5f7a9156913f4dba0939121fd2ca0bb2d7d88f6d581165566f143660275e134",
+      "table": "qsar_models.model_bytes"
+    },
+    {
+      "count": 133,
+      "sha256": "6f8393cc51c68ffc7ae44f733abdda525f28cf6ac6847b6e3cfef941d7d55860",
+      "table": "qsar_models.model_files"
+    },
+    {
+      "count": 9,
+      "sha256": "6bbc7485aeaa68452505c6a352f7338e9f8af184bd6204f194e69e03e79e8e16",
+      "table": "qsar_models.model_sets"
+    },
+    {
+      "count": 1223,
+      "sha256": "98cc33c3bd984893aea6ef8d59f932468c060e84368e695772f288663cac79bd",
+      "table": "qsar_models.model_statistics"
+    },
+    {
+      "count": 274,
+      "sha256": "f038298d7637d28594740214be9188d86f604417d4202871b9f6376418d043d3",
+      "table": "qsar_models.models"
+    },
+    {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "table": "qsar_models.models_in_consensus_models"
+    },
+    {
+      "count": 82,
+      "sha256": "c46d8274fddf0e7f75b99b4c15ab0fe05870b1a8b5a63fa74ed588e89aea441f",
+      "table": "qsar_models.models_in_model_sets"
+    },
+    {
+      "count": 533442,
+      "sha256": "daea960511c34f9f1a5043eed34820e9dd2af42fa226fc8a320244e3394f3199",
+      "table": "qsar_models.predictions"
+    },
+    {
+      "count": 8,
+      "sha256": "3ec9c0cd7cc148007721c27188b7126bd8586e3a3172a555f68ed960fd6b412b",
+      "table": "qsar_models.sources"
+    },
+    {
+      "count": 39,
+      "sha256": "2aa2567dd7953191eba0bde1be30a200250caf291dbabe9c148f67f7c9348b31",
+      "table": "qsar_models.statistics"
+    }
+  ],
+  "validation": {
+    "unit_integration": {
+      "tests": 271,
+      "failures": 0,
+      "errors": 0,
+      "skips": 0
+    },
+    "production_regression": {
+      "tests": 85,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "sql_mongo_comparisons": 241,
+    "api_models_verified": [
+      1065,
+      1066,
+      1067,
+      1068,
+      1069,
+      1070,
+      1754,
+      1756,
+      1757,
+      1758,
+      1763
+    ],
+    "cache_prediction_comparisons": 33,
+    "excel_reports": [
+      {
+        "name": "model-1065.xlsx",
+        "bytes": 1481766,
+        "sha256": "fefddafa3641874a16c360f5d64d7988cbb2175bce6c10fdad7ff7f6ccbd4c04"
+      },
+      {
+        "name": "model-1754.xlsx",
+        "bytes": 1063556,
+        "sha256": "12cc0ae9b365a85a789ad1f9a0d1597881062d7a89b1668d83d7a832b641fbc7"
+      }
+    ],
+    "training_publication": {
+      "dataset": "HLC v1 modeling",
+      "training_rows": 1526,
+      "test_rows": 382,
+      "descriptors": 15,
+      "predictions_match": true,
+      "artifact_bytes": 1218569,
+      "artifact_sha256": "f5c90ebee9d0d60458c7c3ff689e0b9b5c32e23f7c2c70baf7c84c83d6eea60d",
+      "source_unchanged": true,
+      "real_counter_unchanged": true,
+      "temporary_collections_cleaned": true,
+      "no_sql_cache_http": true
+    },
+    "default_load_with_postgres_configuration_removed": true
+  },
+  "excluded_derived_tables": [
+    "qsar_models.prediction_reports",
+    "qsar_models.predictions_dashboard",
+    "qsar_models.qsar_predicted_ad_estimates",
+    "qsar_models.qsar_predicted_neighbors"
+  ],
+  "deferred": {
+    "dataset": "KOC v2 external",
+    "scope": "Primary experimental measurements and provenance from the other database; deferred by the user",
+    "retained_per_model": {
+      "descriptor_rows": 643,
+      "stored_predictions": 582,
+      "chemical_identity_rows": 635
+    }
+  }
+}
