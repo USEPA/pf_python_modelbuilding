@@ -5,6 +5,9 @@ import math
 import multiprocessing as mp
 import os
 import threading
+import time
+from copy import deepcopy
+from types import SimpleNamespace
 from io import BytesIO
 import pathlib
 import traceback
@@ -19,6 +22,7 @@ from util.preprocessing_cache import standardization_cache, descriptor_cache
 
 from db.mongo_cache import (
     cache_predictions,
+    enrich_cached_predictions,
     get_cached_predictions,
 )
 from db import model_cache
@@ -55,6 +59,12 @@ from util.prediction_cache_key_utils import (
     standardized_chemical_changes_identity,
 )
 from util.chemical_image_utils import build_render_image_url, get_render_smiles
+from util.report_cache_enrichment import (
+    REPORT_ENRICHMENT_VERSION,
+    enrich_model_details,
+    enrich_prediction_report,
+    model_details_need_enrichment,
+)
 
 from utils import timer, print_first_row
 from applicability_domain import applicability_domain_utilities as adu
@@ -87,6 +97,10 @@ _MISSING_NEIGHBOR_DSS_TOX_CACHE = {}
 _MISSING_NEIGHBOR_DSS_TOX_LOCK = threading.Lock()
 _INDIGO_UTILS_LOCAL = threading.local()
 _POSTPROCESS_PREDICTOR = None
+_REPORT_ENRICHMENT_LOCK = threading.RLock()
+_REPORT_ENRICHMENT_BACKOFF = {}
+_REPORT_ENRICHMENT_RETRY_SECONDS = 60.0
+_REPORT_ENRICHMENT_BACKOFF_LIMIT = 128
 
 """
 Not completed:
@@ -123,6 +137,7 @@ def text(*args, **kwargs):
 def _reset_runtime_state_after_fork():
     global lock, _engine_lock, _engine, _session_factory
     global _MISSING_NEIGHBOR_DSS_TOX_LOCK, _INDIGO_UTILS_LOCAL, _POSTPROCESS_PREDICTOR
+    global _REPORT_ENRICHMENT_LOCK, _REPORT_ENRICHMENT_BACKOFF
 
     inherited_engine = _engine
     lock = threading.Lock()
@@ -130,6 +145,8 @@ def _reset_runtime_state_after_fork():
     _MISSING_NEIGHBOR_DSS_TOX_LOCK = threading.Lock()
     _INDIGO_UTILS_LOCAL = threading.local()
     _POSTPROCESS_PREDICTOR = None
+    _REPORT_ENRICHMENT_LOCK = threading.RLock()
+    _REPORT_ENRICHMENT_BACKOFF = {}
     _engine = None
     _session_factory = None
 
@@ -2159,31 +2176,155 @@ class ModelPredictor:
         return model_details_dict, model_error
 
     @staticmethod
-    def _read_model_details_cache(model_id, fileAPI):
+    def _load_cached_report_model(model_id):
+        """Read enrichment sources without initializing prediction or SQL services."""
+        for key in (model_id, str(model_id), int(model_id)):
+            model = models.get(key)
+            if model is not None:
+                return model
         if not model_cache.model_artifact_cache_enabled():
             return None
+        model = model_cache.read_model_snapshot(model_id)
+        if model is not None and str(getattr(model, "modelId", "")) != str(model_id):
+            logging.warning("Ignoring mismatched report enrichment model for model_id=%s", model_id)
+            return None
+        return model
+
+    @staticmethod
+    def _remember_report_enrichment_retry(key, original, enriched):
+        if key not in _REPORT_ENRICHMENT_BACKOFF and len(_REPORT_ENRICHMENT_BACKOFF) >= _REPORT_ENRICHMENT_BACKOFF_LIMIT:
+            _REPORT_ENRICHMENT_BACKOFF.pop(next(iter(_REPORT_ENRICHMENT_BACKOFF)))
+        _REPORT_ENRICHMENT_BACKOFF[key] = (
+            time.monotonic() + _REPORT_ENRICHMENT_RETRY_SECONDS,
+            deepcopy(original),
+            deepcopy(enriched),
+        )
+
+    def _enrich_cached_model_details(self, model_id, fileAPI, payload, report_version, model=None):
+        if report_version >= REPORT_ENRICHMENT_VERSION and not model_details_need_enrichment(payload):
+            return payload
+
+        key = (str(model_id), fileAPI)
+        with _REPORT_ENRICHMENT_LOCK:
+            retry = _REPORT_ENRICHMENT_BACKOFF.get(key)
+            if (
+                model is None and retry is not None and time.monotonic() < retry[0]
+                and (payload == retry[1] or payload == retry[2])
+            ):
+                return deepcopy(retry[2])
+
+            enriched, changed = enrich_model_details(payload)
+            source_available = not model_details_need_enrichment(enriched)
+            if not source_available:
+                try:
+                    model = model if model is not None else self._load_cached_report_model(model_id)
+                    if model is not None:
+                        enriched, model_changed = enrich_model_details(enriched, model)
+                        changed = changed or model_changed
+                        source_available = not model_details_need_enrichment(enriched)
+                except model_cache.ModelArtifactCacheUnavailableError:
+                    logging.warning("Report enrichment source unavailable for model_id=%s; retaining cached data", model_id)
+
+            target_version = REPORT_ENRICHMENT_VERSION if source_available else 0
+            persisted = False
+            if changed or target_version != report_version:
+                try:
+                    persisted = model_cache.update_model_details_if_unchanged(
+                        model_id, fileAPI, payload, enriched, report_version=target_version,
+                    )
+                except model_cache.ModelArtifactCacheUnavailableError:
+                    logging.warning("Could not persist report enrichment for model_id=%s; retaining cached response", model_id)
+
+            # A concurrent reader may already hold the old document even after
+            # this write succeeds. Reuse the result for that exact source too.
+            self._remember_report_enrichment_retry(
+                key, enriched if persisted and not source_available else payload, enriched,
+            )
+            return enriched
+
+    def _rebuild_missing_model_details_cache(self, model_id, fileAPI):
+        """Reconstruct missing report metadata using only the cached model."""
+        key = (str(model_id), fileAPI)
+        with _REPORT_ENRICHMENT_LOCK:
+            retry = _REPORT_ENRICHMENT_BACKOFF.get(key)
+            if retry is not None and retry[1] is None and time.monotonic() < retry[0]:
+                return deepcopy(retry[2])
+            try:
+                model = self._load_cached_report_model(model_id)
+                if model is None:
+                    self._remember_report_enrichment_retry(key, None, None)
+                    return None
+                wrapper = getattr(model, "_model_details_cache", None)
+                source = wrapper.get("payload") if isinstance(wrapper, dict) else None
+                payload, _ = enrich_model_details(source if isinstance(source, dict) else {}, model)
+                # Link generation only formats cached identifiers and the API URL.
+                details = SimpleNamespace(**payload)
+                self.addLinks(details, fileAPI)
+                payload = normalize_log_koc_model_details(vars(details), model_id)
+                version = REPORT_ENRICHMENT_VERSION if not model_details_need_enrichment(payload) else 0
+                if model_cache.model_artifact_cache_enabled():
+                    try:
+                        created = model_cache.write_model_details_if_absent(
+                            model_id, fileAPI, payload, report_version=version,
+                        )
+                        if not created:
+                            current, current_version = model_cache.read_model_details(
+                                model_id, fileAPI, include_report_version=True,
+                            )
+                            if current is not None:
+                                payload = self._enrich_cached_model_details(
+                                    model_id, fileAPI, current, current_version, model=model,
+                                )
+                    except model_cache.ModelArtifactCacheUnavailableError:
+                        logging.warning("Could not persist rebuilt modelDetails for model_id=%s; retaining cached response", model_id)
+                self._remember_report_enrichment_retry(key, None, payload)
+                return payload
+            except Exception:
+                logging.exception("Could not rebuild cached modelDetails for model_id=%s; retaining cached response", model_id)
+                self._remember_report_enrichment_retry(key, None, None)
+                return None
+
+    def _read_model_details_cache(self, model_id, fileAPI):
+        if not model_cache.model_artifact_cache_enabled():
+            return self._rebuild_missing_model_details_cache(model_id, fileAPI)
 
         try:
-            cached_model_details = model_cache.read_model_details(model_id, fileAPI)
+            cached_model_details, report_version = model_cache.read_model_details(
+                model_id, fileAPI, include_report_version=True,
+            )
         except model_cache.ModelArtifactCacheUnavailableError as exc:
             logging.warning(
                 "Predictor model details cache unavailable for model_id=%s: %s",
                 model_id,
                 exc,
             )
-            return None
+            return self._rebuild_missing_model_details_cache(model_id, fileAPI)
 
-        if cached_model_details is not None:
+        if cached_model_details is None:
+            return self._rebuild_missing_model_details_cache(model_id, fileAPI)
+        else:
             logging.info("Loaded modelDetails model_id=%s from Mongo model details cache", model_id)
+            try:
+                cached_model_details = self._enrich_cached_model_details(
+                    model_id, fileAPI, cached_model_details, report_version,
+                )
+            except Exception:
+                logging.exception("Could not enrich cached modelDetails for model_id=%s; retaining cached response", model_id)
+                with _REPORT_ENRICHMENT_LOCK:
+                    self._remember_report_enrichment_retry(
+                        (str(model_id), fileAPI), cached_model_details, cached_model_details,
+                    )
         return normalize_log_koc_model_details(cached_model_details, model_id)
 
     @staticmethod
-    def _write_model_details_cache(model_id, fileAPI, model_details_dict):
+    def _write_model_details_cache(model_id, fileAPI, model_details_dict, report_version=REPORT_ENRICHMENT_VERSION):
         if not model_cache.model_artifact_cache_enabled() or not model_details_dict:
             return
 
         try:
-            model_cache.write_model_details(model_id, fileAPI, model_details_dict)
+            model_cache.write_model_details(
+                model_id, fileAPI, model_details_dict, report_version=report_version,
+            )
             logging.info("Stored modelDetails model_id=%s in Mongo model details cache", model_id)
         except model_cache.ModelArtifactCacheUnavailableError as exc:
             logging.warning(
@@ -2197,7 +2338,35 @@ class ModelPredictor:
     def _get_model_details_dict(self, model, fileAPI):
         cache = getattr(model, "_model_details_cache", None)
         if isinstance(cache, dict) and cache.get("file_api") == fileAPI:
-            return normalize_log_koc_model_details(cache["payload"], model.modelId)
+            payload = cache["payload"]
+            if cache.get("enrichment_retry_after", 0) > time.monotonic():
+                return normalize_log_koc_model_details(payload, model.modelId)
+            if cache.get("report_version", 0) < REPORT_ENRICHMENT_VERSION or model_details_need_enrichment(payload):
+                persisted_payload = None
+                if model_cache.model_artifact_cache_enabled():
+                    try:
+                        persisted_payload, persisted_version = model_cache.read_model_details(
+                            model.modelId, fileAPI, include_report_version=True,
+                        )
+                    except model_cache.ModelArtifactCacheUnavailableError:
+                        logging.warning("Model details storage unavailable for model_id=%s; enriching local metadata", model.modelId)
+                if persisted_payload is not None:
+                    payload = self._enrich_cached_model_details(
+                        model.modelId, fileAPI, persisted_payload, persisted_version, model=model,
+                    )
+                else:
+                    payload, _ = enrich_model_details(payload, model)
+                    self._write_model_details_cache(
+                        model.modelId, fileAPI, payload,
+                        report_version=REPORT_ENRICHMENT_VERSION if not model_details_need_enrichment(payload) else 0,
+                    )
+                complete = not model_details_need_enrichment(payload)
+                model._model_details_cache = {
+                    "file_api": fileAPI, "payload": payload,
+                    "report_version": REPORT_ENRICHMENT_VERSION if complete else 0,
+                    "enrichment_retry_after": 0 if complete else time.monotonic() + _REPORT_ENRICHMENT_RETRY_SECONDS,
+                }
+            return normalize_log_koc_model_details(payload, model.modelId)
 
         modelDetails = ModelDetails(model)
 
@@ -2211,19 +2380,58 @@ class ModelPredictor:
         self.addLinks(modelDetails, fileAPI)
         self.addPerformance(modelDetails)
         
-        modelDetails.performance["train"]["N"] = model.num_training
-        modelDetails.performance["fiveFoldICV"]["N"] = model.num_training
-        modelDetails.performance["external"]["N"] = model.num_prediction  # TODO: rename to prediction 
+        modelDetails.performance["train"]["N"] = getattr(model, "num_training", None)
+        modelDetails.performance["fiveFoldICV"]["N"] = getattr(model, "num_training", None)
+        modelDetails.performance["external"]["N"] = getattr(model, "num_prediction", None)  # TODO: rename to prediction
 
         # TODO later will have separate external set which is separate from prediction set 
         # if model.num_external is not None:
         #     modelDetails.performance["external"]["n"] = model.num_external
 
         payload = dict(modelDetails.__dict__)
+        payload, _ = enrich_model_details(payload, model)
         payload = normalize_log_koc_model_details(payload, model.modelId)
-        model._model_details_cache = {"file_api": fileAPI, "payload": payload}
-        self._write_model_details_cache(model.modelId, fileAPI, payload)
+        complete = not model_details_need_enrichment(payload)
+        model._model_details_cache = {
+            "file_api": fileAPI, "payload": payload,
+            "report_version": REPORT_ENRICHMENT_VERSION if complete else 0,
+            "enrichment_retry_after": 0 if complete else time.monotonic() + _REPORT_ENRICHMENT_RETRY_SECONDS,
+        }
+        self._write_model_details_cache(
+            model.modelId, fileAPI, payload, report_version=model._model_details_cache["report_version"],
+        )
         return payload
+
+    @staticmethod
+    def _concrete_prediction_cache_key(matched_key, cached_predictions):
+        if "*" not in matched_key:
+            return matched_key
+        prefix, suffix = matched_key.split("*", 1)
+        original = cached_predictions[matched_key]
+        for key, value in cached_predictions.items():
+            if (
+                "*" not in key and key.startswith(prefix) and key.endswith(suffix)
+                and value is original
+            ):
+                return key
+        return None
+
+    def _enrich_cached_prediction_results(self, cached_rows, cached_predictions, results, model_details, smiles_list):
+        updates = {}
+        for index, matched_key, original in cached_rows:
+            enriched, changed = enrich_prediction_report(
+                self._prediction_to_obj(original), model_details,
+            )
+            if not changed:
+                continue
+            results[index] = self._prediction_from_cached_value_for_smiles(
+                enriched, smiles_list[index],
+            )
+            concrete_key = self._concrete_prediction_cache_key(matched_key, cached_predictions)
+            if concrete_key is not None:
+                updates.setdefault(concrete_key, (concrete_key, original, enriched))
+        if updates:
+            enrich_cached_predictions(list(updates.values()))
 
     @staticmethod
     def _build_report_dict(
@@ -3168,6 +3376,7 @@ class ModelPredictor:
         missing_indices = []
         missing_smiles = []
         missing_cache_keys = []
+        cached_rows = []
 
         for idx, cache_key in enumerate(cache_keys):
             matched_cache_key = None
@@ -3191,6 +3400,7 @@ class ModelPredictor:
                         prediction_obj,
                         smiles_list[idx],
                     )
+                    cached_rows.append((idx, matched_cache_key, prediction))
                     continue
 
             missing_indices.append(idx)
@@ -3201,16 +3411,32 @@ class ModelPredictor:
         model_details_dict = None
         fileAPI = os.getenv("FILE_API_SERVER", pc.URL_LOCAL_FILE_API)
 
-        if include_model_details:
+        if include_model_details or cached_rows:
             model_details_dict = self._read_model_details_cache(model_id, fileAPI)
+        if model_details_dict is None:
+            for _, _, original in cached_rows:
+                cached_report = self._prediction_to_obj(original)
+                embedded = cached_report.get("modelDetails") if isinstance(cached_report, dict) else None
+                if isinstance(embedded, dict) and str(embedded.get("modelId", model_id)) == str(model_id):
+                    model_details_dict, _ = enrich_model_details(embedded)
+                    model_details_dict = normalize_log_koc_model_details(model_details_dict, model_id)
+                    break
 
-        if missing_indices or (include_model_details and model_details_dict is None):
+        if missing_indices:
             model, resolved_model_details_dict, model_error = self._resolve_model_context(model_id, fileAPI)
             if model_details_dict is None:
                 model_details_dict = resolved_model_details_dict
             if model is None:
                 for idx, smiles in zip(missing_indices, missing_smiles):
                     results[idx] = self._build_prediction_error_report(smiles, None, model_error)
+
+                if cached_rows:
+                    try:
+                        self._enrich_cached_prediction_results(
+                            cached_rows, cached_predictions, results, model_details_dict, smiles_list,
+                        )
+                    except Exception:
+                        logging.exception("Could not enrich cached predictions for model_id=%s; retaining cached response", model_id)
 
                 if include_model_details and model_details_dict:
                     results = [
@@ -3239,6 +3465,14 @@ class ModelPredictor:
                     cache_entries.append((cache_key, prediction_obj))
 
             cache_predictions(cache_entries)
+
+        if cached_rows:
+            try:
+                self._enrich_cached_prediction_results(
+                    cached_rows, cached_predictions, results, model_details_dict, smiles_list,
+                )
+            except Exception:
+                logging.exception("Could not enrich cached predictions for model_id=%s; retaining cached response", model_id)
 
         if include_model_details and model_details_dict:
             results = [

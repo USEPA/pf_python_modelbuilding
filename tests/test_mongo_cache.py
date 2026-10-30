@@ -92,7 +92,10 @@ class TestMongoCacheInitRetry(unittest.TestCase):
 
         self.assertEqual(
             cached_predictions,
-            {"LFQSCWFLJHTTHZ*": {"value": 1}},
+            {
+                "LFQSCWFLJHTTHZ*": {"value": 1},
+                "LFQSCWFLJHTTHZ-UHFFFAOYSA-N-1065": {"value": 1},
+            },
         )
 
     def test_legacy_error_predictions_are_cache_misses(self):
@@ -122,7 +125,10 @@ class TestMongoCacheInitRetry(unittest.TestCase):
 
         self.assertEqual(
             cached_predictions,
-            {"LFQSCWFLJHTTHZ*-1066": {"value": 2}},
+            {
+                "LFQSCWFLJHTTHZ*-1066": {"value": 2},
+                "LFQSCWFLJHTTHZ-UHFFFAOYSA-N-1066": {"value": 2},
+            },
         )
 
 

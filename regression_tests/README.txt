@@ -9,6 +9,8 @@ Jenkins also uses --network none and a bounded stage before publication.
 No production database, credentials, model download, or live API is required.
 The gate also starts the ASGI application with the production dependencies and
 checks version, OpenAPI, and invalid prediction requests without external services.
+Legacy report cache tests also verify additive metadata/neighbor enrichment,
+repeated reads, unavailable sources, and conditional writes with fake stores.
 
 chemicals.json is a versioned reference fixture shared with EPA/core,
 AMOS, CHET, predictor Models, and GenRA. Keep copies identical when updating
