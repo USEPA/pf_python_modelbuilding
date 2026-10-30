@@ -303,7 +303,7 @@ class MongoProjectRepository:
         try:
             cursor = self.database[table_collection_name(table)].find(query).sort(_sort_fields(sort))
             if hasattr(cursor, "batch_size"):
-                cursor = cursor.batch_size(500)
+                cursor = cursor.batch_size(10000)
             for document in cursor:
                 yield decode_value(document["row"], self._read_blob)
         except PyMongoError:
