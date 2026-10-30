@@ -239,7 +239,7 @@ def _find_one_by_wildcard(collection, prefix, suffix=""):
 
 
 def _get_in_memory_by_wildcard(prefix, suffix=""):
-    for key, prediction in in_memory_cache.items():
+    for key, prediction in in_memory_cache.copy().items():
         if _wildcard_key_matches(key, prefix, suffix):
             return key, prediction
     return None
