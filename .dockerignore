@@ -11,7 +11,10 @@ __pycache__
 .ruff_cache/
 .DS_Store
 Additional Classes
-tests
+tests/*
+!tests/test_project_data_store.py
+!tests/test_mongo_model_data.py
+!tests/test_mongo_runtime_fallback.py
 .gitignore
 Dockerfile
 Jenkinsfile
