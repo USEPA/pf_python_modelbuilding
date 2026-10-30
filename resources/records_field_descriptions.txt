@@ -1,0 +1,33 @@
+Field                                       	Description
+Exp Prop ID                                 	Raw property id number in our database
+Canon QSAR SMILES                           	qsar_ready_smiles associated with the mapped smiles
+Page URL                                    	URL that the property value is associated with
+Public Source Name                          	Name of the public source
+Public Source URL                           	URL of the public source
+Public Source Original Name                 	Name of the original public source
+Public Source Original URL                  	URL of the original public source
+Literature Source Citation                  	Citation for the literature source
+Literature Source DOI                       	DOI url for the literature source
+Document Name                       	Name of the original document cited by the original public/literature source
+Source DTXRID                               	DSSTOX record id with the source chemical
+Source DTXSID                               	DSSTOX substance id associated with the source chemical
+Source CASRN                                	Source chemical CASRN
+Source Chemical Name                        	Source chemical name
+Source SMILES                               	Source chemical SMILES
+Mapped DTXCID                               	DSSTOX compound id for the record mapped to the source chemical
+Mapped DTXSID                               	DSSTOX substance id for the record  mapped to the source chemical
+Mapped CAS                                  	DSSTOX CASRN  for the record mapped to the source chemical
+Mapped Chemical Name                        	DSSTOX chemical name for the record mapped to the source chemical
+Mapped SMILES                               	DSSTOX SMILES  for the record mapped to the source chemical
+Mapped Molweight                            	DSSTOX molecular weight  for the record mapped to the source chemical
+Value Original                              	Original property value from the source
+Value Max                                   	Original maximum property value from the source
+Value Min                                   	Original minimum property value from the source
+Value Point Estimate                        	Point estimate for the property value derived from value_original or value_max and value_min
+Value Units                                 	Units for the value_point_estimate
+QSAR Property Value                         	Median of the property values for the given chemical, converted to the qsar_property_units
+QSAR Property Units                         	Units for the qsar_property_value
+Pressure mmHg                               	Pressure at which the experiment was performed in mmHg
+Notes                                       	Notes on the record
+QC Flag                                     	Whether or not a quality control flag has been issued
+Flag Reason                                 	The reason the quality control flag was issued

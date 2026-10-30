@@ -5,6 +5,7 @@ This script uses the sklearn_genetic package to perform genetic algorithm featur
 @author: TMARTI02
 '''
 import models.df_utilities as DFU
+from models.EmbeddingFromImportance import build_pipeline_for_rfe
 import logging
 from sklearn_genetic import GAFeatureSelectionCV as ga
 from sklearn.model_selection import KFold, StratifiedKFold
@@ -98,10 +99,12 @@ def runGA(df_training, model, params):
         cv = KFold(n_splits=5, shuffle=True, random_state=42)
     
     # Convert PMMLPipeline to Pipeline (otherwise it throws a lot of warnings):
-    pipe = Pipeline([
-        ("scaler", model.model_obj.named_steps['standardizer']),
-        ("reg", model.model_obj.named_steps['estimator'])
-    ])
+    pipe = build_pipeline_for_rfe(model)
+
+    # pipe = Pipeline([
+    #     ("scaler", model.model_obj.named_steps['standardizer']),
+    #     ("reg", model.model_obj.named_steps['estimator'])
+    # ])
     
     # Genetic algorithm-based feature selector
     selector = ga(
@@ -185,10 +188,12 @@ def runGA_2_stage(df_training, model, params):
         cv = KFold(n_splits=5, shuffle=True, random_state=42)
 
     # Convert PMMLPipeline to a plain Pipeline
-    pipe = Pipeline([
-        ("scaler", model.model_obj.named_steps['standardizer']),
-        ("reg", model.model_obj.named_steps['estimator'])
-    ])
+    pipe = build_pipeline_for_rfe(model)
+
+    # pipe = Pipeline([
+    #     ("scaler", model.model_obj.named_steps['standardizer']),
+    #     ("reg", model.model_obj.named_steps['estimator'])
+    # ])
 
     # Ensure DataFrame with column names
     X_full = train_features if isinstance(train_features, pd.DataFrame) \
@@ -202,6 +207,9 @@ def runGA_2_stage(df_training, model, params):
     if max_features_stage1 < 1:
         raise ValueError("No features available for GA stage 1.")
 
+    # n_jobs=-1
+    n_jobs=4
+
     selector_stage1 = ga(
         estimator=pipe,
         cv=cv,
@@ -214,7 +222,7 @@ def runGA_2_stage(df_training, model, params):
         elitism=params.elitism,
         tournament_size=3,
         verbose=0,
-        n_jobs=-1
+        n_jobs=n_jobs
     )
     selector_stage1.fit(X_full, y)
     support_stage1 = selector_stage1.support_
@@ -245,7 +253,7 @@ def runGA_2_stage(df_training, model, params):
         elitism=params.elitism,
         tournament_size=3,
         verbose=0,
-        n_jobs=-1
+        n_jobs=n_jobs
     )
     selector_stage2.fit(X_stage1, y)
     support_stage2 = selector_stage2.support_

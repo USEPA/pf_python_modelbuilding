@@ -23,6 +23,8 @@ datasets_benchmark_TEST/
 *.pmml
 *.tsv
 *.png
+!resources/continuous_equations.png
+!resources/binary_equations.png
 *.json
 *.pdf
 models/old/__init__.py
@@ -37,6 +39,9 @@ my.env
 contractor.env
 *.ipynb
 *.pkl
+personal.env
+backup
+/.github
 .DS_Store
 
 # Local and Jenkins regression output

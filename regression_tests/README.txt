@@ -7,6 +7,8 @@ The runner blocks socket connections, sends diagnostics to stderr, emits JUnit
 XML on stdout, and fails on failures, import errors, skips, or zero tests.
 Jenkins also uses --network none and a bounded stage before publication.
 No production database, credentials, model download, or live API is required.
+The gate also starts the ASGI application with the production dependencies and
+checks version, OpenAPI, and invalid prediction requests without external services.
 
 chemicals.json is a versioned reference fixture shared with EPA/core,
 AMOS, CHET, predictor Models, and GenRA. Keep copies identical when updating

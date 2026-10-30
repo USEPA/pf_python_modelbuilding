@@ -63,8 +63,9 @@ def createAnalogTile(analog, i, md, align):
         imgTitle = "Analog Image for " + analog["name"]
         analog_td += img(src=image_src, border="1", alt=imgTitle, title=imgTitle, width="150", height="150"), br()
 
-    if "sid" in analog:
-        analog_td += a(analog["sid"], href=urlChemicalDetails + analog["sid"], title=analog["sid"] + ' on the Chemicals Dashboard', target="_blank")
+    sid = analog.get("sid")
+    if isinstance(sid, str) and sid.strip():
+        analog_td += a(sid, href=f"{urlChemicalDetails}{sid}", title=f"{sid} on the Chemicals Dashboard", target="_blank",)
     elif "cid" in analog:
         analog_td += span(analog["cid"])
         
@@ -72,15 +73,15 @@ def createAnalogTile(analog, i, md, align):
 def get_formatted_value(format_as_integer: bool, dvalue: float, nsig: int):
     # TODO: could move to ReportCreator but then would get confusing in terms of self and super()
     
-    if dvalue is None:
+    if dvalue is None or math.isnan(dvalue):
         return "N/A"
 
     try:
         if format_as_integer:
-            return format(dvalue, ".0f")
+            return format(dvalue, ".2f")
 
         # If dvalue is outside the range for scientific notation
-        if dvalue != 0 and (abs(dvalue) < 0.01 or abs(dvalue) > 1e3):
+        if dvalue != 0 and (abs(dvalue) < 0.1 or abs(dvalue) > 1e3):
             return format(dvalue, ".2E")
 
         return set_significant_digits(dvalue, nsig)
@@ -120,6 +121,29 @@ def set_significant_digits(value, significant_digits):
         print(e)
         return "error:" + str(value)
 
+
+from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
+
+# def set_significant_digits(value, significant_digits):
+#     if significant_digits < 1:
+#         raise ValueError("Significant digits must be at least 1")
+#
+#     try:
+#         d = Decimal(str(value))
+#
+#         if d == 0:
+#             return "0"
+#
+#         # Determine exponent for the required significant digits
+#         exponent = d.adjusted()  # position of most significant digit
+#         quantize_exp = Decimal(f"1e{exponent - significant_digits + 1}")
+#
+#         rounded = d.quantize(quantize_exp, rounding=ROUND_HALF_UP)
+#         return format(rounded, "f").rstrip("0").rstrip(".") if "." in format(rounded, "f") else str(rounded)
+#
+#     except (InvalidOperation, ValueError) as e:
+#         print(e)
+#         return "error:" + str(value)
        
 def format2(value):
     return f"{value:.2f}" if value is not None else "N/A"
@@ -212,19 +236,25 @@ class ReportCreator:
                         my_td += b("Property name:"), " " + md["propertyName"], br()
                         my_td += b("Property description:"), " " + md["propertyDescription"], br()
         
-                        if mr["experimentalValueUnitsModel"]: 
-                            str_exp_model_units = get_formatted_value(md["propertyIsBinary"], mr["experimentalValueUnitsModel"], 3)
-                            my_td += b("Experimental value:"), " " + str_exp_model_units + " " + md["unitsModel"]
+                        val_model = mr.get("experimentalValueUnitsModel")
+                        is_missing = (val_model is None) or (isinstance(val_model, float) and math.isnan(val_model)) # need to make more robust because if val == 0 it can behave like false (binary model)
+                        
+                        if not is_missing:
+                            str_exp_model_units = get_formatted_value(md["propertyIsBinary"], val_model, 3)
+                            my_td += b("Experimental value:"), f" {str_exp_model_units} {md['unitsModel']}"
                         
                             if md["unitsDisplay"] != md["unitsModel"]:
-                                str_exp_display_units = get_formatted_value(md["propertyIsBinary"], mr["experimentalValueUnitsDisplay"], 3)
-                                my_td += " = " + str_exp_display_units + " " + md["unitsDisplay"]
-    
-                            my_td += em(" (in " + mr["experimentalValueSet"].lower() + " set)"), br()
-    
+                                val_disp = mr.get("experimentalValueUnitsDisplay")
+                                is_disp_missing = (val_disp is None) or (isinstance(val_disp, float) and math.isnan(val_disp))
+                                if not is_disp_missing:
+                                    str_exp_display_units = get_formatted_value(md["propertyIsBinary"], val_disp, 3)
+                                    my_td += f" = {str_exp_display_units} {md['unitsDisplay']}",
+                            exp_set = mr.get("experimentalValueSet")
+                            if exp_set:
+                                my_td += em(f" (in {exp_set.lower()} set)"), br()
                         else:
                             my_td += b("Experimental value:"), " N/A", br()
-            
+                
                         str_pred_model_units = get_formatted_value(md["propertyIsBinary"], mr["predictionValueUnitsModel"], 3)
                         
                         if mr["predictionError"]:
@@ -233,7 +263,16 @@ class ReportCreator:
                             my_td += b(span(mr["predictionError"], style="color:red")), br()
                             
                         else:
-                            my_td += b("Predicted value:"), " " + str_pred_model_units + " " + md["unitsModel"]
+                            
+                            if md["propertyIsBinary"] and md['unitsModel'] !='Multiclass':
+                                binary = int(mr["predictionValueUnitsModel"] >= 0.5)
+                                my_td+=(b("Predicted value:"))
+                                my_td+=(f" {str_pred_model_units} \u2794 {binary} {md['unitsModel']}")
+
+                            else:
+                                my_td += b("Predicted value:"), " " + str_pred_model_units + " " + md["unitsModel"]
+                                
+                                
                             if md["unitsDisplay"] != md["unitsModel"]:
                                 str_pred_display_units = get_formatted_value(md["propertyIsBinary"], mr["predictionValueUnitsDisplay"], 3)
                                 my_td += " = " + str_pred_display_units + " " + md["unitsDisplay"], br()
@@ -363,15 +402,18 @@ class ReportCreator:
     class ModelPerformanceSection:
         
         def write_model_performance(self, md):
-        
+            
             with table(border="0", width="100%", cellpadding="10"):
                 with tbody():
                     with tr(bgcolor="black"):
                         with td(colspan="3"):
                             font("Model performance", color="white")
                     with tr():
-                        with td(align="center"): 
-                            img(src=md["imgSrcPlotScatter"], alt="Scatter plot for " + md["modelName"], height=400)
+                        
+                        if not md['propertyIsBinary']:                        
+                            with td(align="center"): 
+                                img(src=md["imgSrcPlotScatter"], alt="Scatter plot for " + md["modelName"], height=400)
+
                         with td(align="center"): 
                             img(src=md["imgSrcPlotHistogram"], alt="Histogram plot for " + md["modelName"], height=400)
                         with td(align="left"):
@@ -388,40 +430,94 @@ class ReportCreator:
                                 
                                                 
     
-        def addStatsTableTraining(self, md): 
-            
-                # ms = md["modelStatistics"]
-                
-                ms = md["performance"]
-            
-                with table(border=1, cellpadding="0", cellspacing="0", width="100%"):
-                    caption("Model Training Set Statistics")
-            
-                    with tbody():
+        def addStatsTableTraining(self, md):
+        
+            ms = md["performance"]
+            train_size = ms["train"].get("N")
+            size_suffix = f", n={train_size}" if train_size is not None else ""
+        
+            # Detect 3-class mode
+            num_categories = getattr(md, "num_categories", None)
+            if num_categories is None and isinstance(md, dict):
+                num_categories = md.get("num_categories", md.get("numCategories", None))
+        
+            is_three_class = md.get("propertyIsBinary", False) and num_categories == 3 if isinstance(md, dict) else getattr(md, "propertyIsBinary", False) and num_categories == 3
+        
+            with table(border=1, cellpadding="0", cellspacing="0", width="100%"):
+                caption("Model Training Set Statistics")
+        
+                with tbody():
+                    if md["propertyIsBinary"] and not is_three_class:
+                        # Binary classification: 3 columns per block
                         with tr():
-                            # Row for "Training" and "Test" headers
-                            td("Training (80%)", colspan="3", align="center", style="background-color: #d3d3d3; width: 25%;")
-                            td("5-fold CV (80%)", colspan="3", align="center", style="background-color: #ccffcc; width: 25%;")
-                
+                            td(f"Training (80%{size_suffix})", colspan="3", align="center", style="background-color: #d3d3d3; width: 25%;")
+                            td(f"5-fold CV (80%{size_suffix})", colspan="3", align="center", style="background-color: #ccffcc; width: 25%;")
+        
                         with tr():
-                            
+                            for _ in range(2):
+                                td("BA", align="center")
+                                td("SN", align="center")
+                                td("SP", align="center")
+        
+                        with tr():
+                            # Training
+                            td(format2(ms["train"].get("BA")), align="center")
+                            td(format2(ms["train"].get("SN")), align="center")
+                            td(format2(ms["train"].get("SP")), align="center")
+        
+                            # CV
+                            td(format2(ms["fiveFoldICV"].get("BA")), align="center")
+                            td(format2(ms["fiveFoldICV"].get("SN")), align="center")
+                            td(format2(ms["fiveFoldICV"].get("SP")), align="center")
+        
+                    elif is_three_class:
+                        # 3-class classification: 4 columns per block
+                        with tr():
+                            td(f"Training (80%{size_suffix})", colspan="4", align="center", style="background-color: #d3d3d3; width: 25%;")
+                            td(f"5-fold CV (80%{size_suffix})", colspan="4", align="center", style="background-color: #ccffcc; width: 25%;")
+        
+                        with tr():
+                            for _ in range(2):
+                                td("BA", align="center")
+                                td("Recall Class 0", align="center")
+                                td("Recall Class 1", align="center")
+                                td("Recall Class 2", align="center")
+        
+                        with tr():
+                            # Training
+                            td(format2(ms["train"].get("BA")), align="center")
+                            td(format2(ms["train"].get("RECALL_CLASS_0")), align="center")
+                            td(format2(ms["train"].get("RECALL_CLASS_1")), align="center")
+                            td(format2(ms["train"].get("RECALL_CLASS_2")), align="center")
+        
+                            # CV
+                            td(format2(ms["fiveFoldICV"].get("BA")), align="center")
+                            td(format2(ms["fiveFoldICV"].get("RECALL_CLASS_0")), align="center")
+                            td(format2(ms["fiveFoldICV"].get("RECALL_CLASS_1")), align="center")
+                            td(format2(ms["fiveFoldICV"].get("RECALL_CLASS_2")), align="center")
+        
+                    else:
+                        # Regression: 3 columns per block
+                        with tr():
+                            td(f"Training (80%{size_suffix})", colspan="3", align="center", style="background-color: #d3d3d3; width: 25%;")
+                            td(f"5-fold CV (80%{size_suffix})", colspan="3", align="center", style="background-color: #ccffcc; width: 25%;")
+        
+                        with tr():
                             for _ in range(2):
                                 td(["R", sup("2")], align="center")
                                 td("RMSE", align="center")
                                 td("MAE", align="center")
-                                            
+        
                         with tr():
-                            # Training set stats
-                            
-                            td(format2(ms["train"]["R2"]), align="center")
-                            td(format2(ms["train"]["RMSE"]), align="center")
-                            td(format2(ms["train"]["MAE"]), align="center")
-            
-                            # CV stats
-                            td(format2(ms["fiveFoldICV"]["R2"]), align="center")
-                            td(format2(ms["fiveFoldICV"]["RMSE"]), align="center")
-                            td(format2(ms["fiveFoldICV"]["MAE"]), align="center")
-    
+                            # Training
+                            td(format2(ms["train"].get("R2")), align="center")
+                            td(format2(ms["train"].get("RMSE")), align="center")
+                            td(format2(ms["train"].get("MAE")), align="center")
+        
+                            # CV
+                            td(format2(ms["fiveFoldICV"].get("R2")), align="center")
+                            td(format2(ms["fiveFoldICV"].get("RMSE")), align="center")
+                            td(format2(ms["fiveFoldICV"].get("MAE")), align="center")
         
 
         def writeVariablesTable(self, variables):
@@ -517,41 +613,100 @@ class ReportCreator:
                 self.writeVariablesTable(variables)  
             
         
-        def addStatsTableTest(self, md): 
+        def addStatsTableTest(self, md):
         
             ms = md["performance"]
+            set_name = "external"
+            test_size = ms[set_name].get("N")
+            size_suffix = f", n={test_size}" if test_size is not None else ""
+        
+            # Detect 3-class mode
+            num_categories = getattr(md, "num_categories", None)
+            if num_categories is None and isinstance(md, dict):
+                num_categories = md.get("num_categories", md.get("numCategories", None))
+        
+            is_three_class = md.get("propertyIsBinary", False) and num_categories == 3 if isinstance(md, dict) else getattr(md, "propertyIsBinary", False) and num_categories == 3
         
             with table(border=1, cellpadding="0", cellspacing="0", width="100%"):
                 caption("Model Test Set Statistics")
-            
+        
                 with tbody():
-                    with tr():
-                        # Row for "Training" and "Test" headers
-                        td("Test (20%)", colspan="3", align="center", style="background-color: #ccccff; width: 25%;")
-                        td("Test Set Applicability Domain Statistics", colspan="3", align="center",
-                           style="background-color: #ffffcc; width: 25%;")
+                    if md["propertyIsBinary"] and not is_three_class:
+                        # Binary classification
+                        with tr():
+                            td(f"Test (20%{size_suffix})", colspan="3", align="center", style="background-color: #ccccff; width: 25%;")
+                            td("Test Set Applicability Domain Statistics", colspan="3", align="center",
+                               style="background-color: #ffffcc; width: 25%;")
         
-                    with tr():
-                        # Header row for metrics
+                        with tr():
+                            td("BA", align="center")
+                            td("SN", align="center")
+                            td("SP", align="center")
         
-                        td(["R", sup("2")], align="center")
-                        td("RMSE", align="center")
-                        td("MAE", align="center")
+                            td("BA Test inside AD", align="center")
+                            td("BA Test outside AD", align="center")
+                            td("Fraction Inside AD", align="center")
         
-                        td("MAE Test inside AD", align="center")
-                        td("MAE Test outside AD", align="center")
-                        td("Fraction Inside AD", align="center")
+                        with tr():
+                            td(format2(ms[set_name].get("BA")), align="center")
+                            td(format2(ms[set_name].get("SN")), align="center")
+                            td(format2(ms[set_name].get("SP")), align="center")
         
-                    with tr():
+                            td(format2(ms[set_name + "AD"].get("BA_inside_AD")), align="center")
+                            td(format2(ms[set_name + "AD"].get("BA_outside_AD")), align="center")
+                            td(format2(ms[set_name + "AD"].get("Fraction_inside_AD")), align="center")
         
-                        td(format2(ms["external"]["R2"]), align="center")
-                        td(format2(ms["external"]["RMSE"]), align="center")
-                        td(format2(ms["external"]["MAE"]), align="center")
-
-                        # AD stats
-                        td(format2(ms["externalAD"]["MAE_inside_AD"]), align="center")
-                        td(format2(ms["externalAD"]["MAE_outside_AD"]), align="center")
-                        td(format2(ms["externalAD"]["Fraction_inside_AD"]), align="center")    
+                    elif is_three_class:
+                        # 3-class classification
+                        with tr():
+                            td(f"Test (20%{size_suffix})", colspan="4", align="center", style="background-color: #ccccff; width: 25%;")
+                            td("Test Set Applicability Domain Statistics", colspan="3", align="center",
+                               style="background-color: #ffffcc; width: 25%;")
+        
+                        with tr():
+                            td("BA", align="center")
+                            td("Recall Class 0", align="center")
+                            td("Recall Class 1", align="center")
+                            td("Recall Class 2", align="center")
+        
+                            td("BA Test inside AD", align="center")
+                            td("BA Test outside AD", align="center")
+                            td("Fraction Inside AD", align="center")
+        
+                        with tr():
+                            td(format2(ms[set_name].get("BA")), align="center")
+                            td(format2(ms[set_name].get("RECALL_CLASS_0")), align="center")
+                            td(format2(ms[set_name].get("RECALL_CLASS_1")), align="center")
+                            td(format2(ms[set_name].get("RECALL_CLASS_2")), align="center")
+        
+                            td(format2(ms[set_name + "AD"].get("BA_inside_AD")), align="center")
+                            td(format2(ms[set_name + "AD"].get("BA_outside_AD")), align="center")
+                            td(format2(ms[set_name + "AD"].get("Fraction_inside_AD")), align="center")
+        
+                    else:
+                        # Regression
+                        with tr():
+                            td(f"Test (20%{size_suffix})", colspan="3", align="center", style="background-color: #ccccff; width: 25%;")
+                            td("Test Set Applicability Domain Statistics", colspan="3", align="center",
+                               style="background-color: #ffffcc; width: 25%;")
+        
+                        with tr():
+                            td(["R", sup("2")], align="center")
+                            td("RMSE", align="center")
+                            td("MAE", align="center")
+        
+                            td("MAE Test inside AD", align="center")
+                            td("MAE Test outside AD", align="center")
+                            td("Fraction Inside AD", align="center")
+        
+                        with tr():
+                            td(format2(ms[set_name].get("R2")), align="center")
+                            td(format2(ms[set_name].get("RMSE")), align="center")
+                            td(format2(ms[set_name].get("MAE")), align="center")
+        
+                            td(format2(ms[set_name + "AD"].get("MAE_inside_AD")), align="center")
+                            td(format2(ms[set_name + "AD"].get("MAE_outside_AD")), align="center")
+                            td(format2(ms[set_name + "AD"].get("Fraction_inside_AD")), align="center")        
     
     class RawExpDataSection:
         
@@ -701,7 +856,7 @@ class ReportCreator:
             # public_source_original_name=self.safe_text(rec["public_source_original_name"])
 
         def create_experimental_records_table(self, records, param_names):
-                # caption("Results for neighbors compared with entire set")
+           # caption("")
             with table(cls="compact"):
                 with body():
                     with tr(style="background-color: #d3d3d3"):
@@ -806,11 +961,15 @@ table.compact td {
                             font(neighborsInSet["title"], color="white")
                     with tr(): 
                         
-                        with td(valign="top"):
+                        with td(valign="top", style="padding: 12px 16px;"):
                             br(), br()                  
-                            plotTitle = "Nearest neighbors from " + nset
-                            plot_base64 = self.generateScatterPlot(neighborsInSet["neighbors"], md["unitsModel"], plotTitle, "Exp. vs Pred.")        
-                            img(src=f'data:image/png;base64,{plot_base64}', alt='Plot of experimental vs. predicted for ' + nset + " set", height="400")
+                            
+                            if md['propertyIsBinary']:
+                                self.build_confusion_matrix_html(neighborsInSet, 0.5)
+                            else:
+                                plotTitle = "Nearest neighbors from " + nset
+                                plot_base64 = self.generateScatterPlot(neighborsInSet["neighbors"], md["unitsModel"], plotTitle, "Exp. vs Pred.")        
+                                img(src=f'data:image/png;base64,{plot_base64}', alt='Plot of experimental vs. predicted for ' + nset + " set", height="400")
                         
                         td_tc = td(valign="top")
                         self.createTestChemicalTile(td_tc, chemical, md, mr, "center")
@@ -819,6 +978,179 @@ table.compact td {
                         with td():
                             self.addNeighborTileTable(report, neighborsInSet["neighbors"])    
                                 
+        
+        def compute_confusion_counts(self, neighbors: list, pred_threshold: float = 0.5):
+            """
+            Compute confusion matrix counts for binary or 3-class labels.
+        
+            Returns:
+                {
+                    "classes": [0,1] or [0,1,2],
+                    "matrix": {actual: {pred: count, ...}, ...}
+                }
+            """
+            rows = []
+            for n in neighbors:
+                if 'exp' not in n or 'pred' not in n:
+                    continue
+                try:
+                    actual = int(float(n['exp']))
+                    predicted_raw = float(n['pred'])
+                    rows.append((actual, predicted_raw))
+                except (TypeError, ValueError):
+                    continue
+        
+            if not rows:
+                return {"classes": [], "matrix": {}}
+        
+            actual_values = [a for a, _ in rows]
+            predicted_values = [p for _, p in rows]
+        
+            classes = sorted(set(actual_values).union(set(int(round(p)) for p in predicted_values)))
+        
+            # Binary case
+            if set(classes).issubset({0, 1}):
+                matrix = {
+                    0: {0: 0, 1: 0},
+                    1: {0: 0, 1: 0},
+                }
+        
+                for actual, predicted_raw in rows:
+                    actual_class = 1 if actual == 1 else 0
+                    predicted_class = 1 if predicted_raw >= pred_threshold else 0
+                    matrix[actual_class][predicted_class] += 1
+        
+                return {"classes": [0, 1], "matrix": matrix}
+        
+            # Multiclass case (0,1,2)
+            if set(classes).issubset({0, 1, 2}):
+                matrix = {
+                    0: {0: 0, 1: 0, 2: 0},
+                    1: {0: 0, 1: 0, 2: 0},
+                    2: {0: 0, 1: 0, 2: 0},
+                }
+        
+                for actual, predicted_raw in rows:
+                    actual_class = actual
+                    predicted_class = int(round(predicted_raw))
+                    predicted_class = max(0, min(2, predicted_class))
+                    if actual_class in matrix:
+                        matrix[actual_class][predicted_class] += 1
+        
+                return {"classes": [0, 1, 2], "matrix": matrix}
+        
+            # fallback to binary
+            matrix = {
+                0: {0: 0, 1: 0},
+                1: {0: 0, 1: 0},
+            }
+            for actual, predicted_raw in rows:
+                actual_class = 1 if actual == 1 else 0
+                predicted_class = 1 if predicted_raw >= pred_threshold else 0
+                matrix[actual_class][predicted_class] += 1
+        
+            return {"classes": [0, 1], "matrix": matrix}        
+        
+        def compute_recall_stats(self, neighbors: list, pred_threshold: float = 0.5):
+            """
+            Compute recall stats and balanced accuracy for binary or multiclass.
+            """
+            result = self.compute_confusion_counts(neighbors, pred_threshold=pred_threshold)
+            classes = result.get("classes", [])
+            matrix = result.get("matrix", {})
+        
+            if not classes:
+                return {}
+        
+            recalls = {}
+            per_class_recalls = []
+        
+            for c in classes:
+                tp = matrix.get(c, {}).get(c, 0)
+                fn = sum(matrix.get(c, {}).get(p, 0) for p in classes if p != c)
+                recall = (tp / (tp + fn)) if (tp + fn) else None
+                recalls[c] = recall
+                if recall is not None:
+                    per_class_recalls.append(recall)
+        
+            ba = (sum(per_class_recalls) / len(per_class_recalls)) if per_class_recalls else None
+            recalls["BA"] = ba
+            return recalls
+        
+        
+        
+        def build_confusion_matrix_html(self, neighbors_in_set: dict, pred_threshold: float = 0.5) -> str:
+            # Inline styles (no head modifications)
+            table_style = "border-collapse: collapse; margin-top: 1rem;"
+            base_cell = "border:1px solid #ccc; padding:0.6rem 0.8rem; text-align:center;"
+            th_cell = base_cell + " background:#f6f6f6; font-weight:bold;"
+            row_header = base_cell + " text-align:left; background:#f9fafb; font-weight:bold;"
+            pos_cell = base_cell + " background:#e7f7ec;"
+            neg_cell = base_cell + " background:#fbeaea;"
+        
+            neighbors = neighbors_in_set.get('neighbors', [])
+        
+            result = self.compute_confusion_counts(neighbors, pred_threshold=pred_threshold)
+            classes = result.get("classes", [])
+            matrix = result.get("matrix", {})
+        
+            if not classes:
+                return "<p>No valid data available for confusion matrix.</p>"
+        
+            def cell_style(i, j):
+                return pos_cell if i == j else neg_cell
+        
+            matrix_title = (
+                "3-Class Confusion Matrix for Neighbors"
+                if classes == [0, 1, 2]
+                else "Binary Confusion Matrix for Neighbors"
+            )
+        
+            with table(style=table_style):
+                caption(matrix_title)
+                with thead():
+                    with tr():
+                        th("", style=th_cell)  # top-left empty
+                        for c in classes:
+                            th(f"Predicted {c}", style=th_cell)
+                with tbody():
+                    for actual in classes:
+                        with tr():
+                            th(f"Actual {actual}", style=row_header)
+                            for predicted in classes:
+                                td(str(matrix.get(actual, {}).get(predicted, 0)), style=cell_style(actual, predicted))
+    
+
+            # Dont need following because have "Results for neighbors compared with entire set" table    
+            # Derived metrics
+            # total = TP + FN + FP + TN
+            # precision = (TP / (TP + FP)) if (TP + FP) else None
+            # recall = (TP / (TP + FN)) if (TP + FN) else None  # sensitivity
+            # specificity = (TN / (TN + FP)) if (TN + FP) else None
+            # accuracy = (TP + TN) / total if total else None
+            # balanced_accuracy = ((recall or 0) + (specificity or 0)) / 2 if (recall is not None and specificity is not None) else None
+
+            # Metrics summary
+            # with table(style=table_style):
+            #     caption("Metrics")
+            #     with thead():
+            #         with tr():
+            #             th("Accuracy", style=th_cell)
+            #             th("Precision", style=th_cell)
+            #             th("Recall (Sensitivity)", style=th_cell)
+            #             th("Specificity", style=th_cell)
+            #             th("Balanced Accuracy", style=th_cell)
+            #             th("Total", style=th_cell)
+            #     with tbody():
+            #         with tr():
+            #             td(fmt(accuracy), style=base_cell)
+            #             td(fmt(precision), style=base_cell)
+            #             td(fmt(recall), style=base_cell)
+            #             td(fmt(specificity), style=base_cell)
+            #             td(fmt(balanced_accuracy), style=base_cell)
+            #             td(str(total), style=base_cell)
+        
+        
         def createTestChemicalTile(self, td_tc, chemical, md, mr, align):
                 
                 td_tc += br(), br()
@@ -859,32 +1191,90 @@ table.compact td {
                         td_tc += img(src=image_src, border="1", alt=title, title=title, width="150", height="150"), br()
                     td_tc += chem_id        
     
+
         def addMaeTable(self, td_tc, md, neighborsInSet):
-                
-                with td_tc:
-                    p()
-                    with table(border=1, cellpadding="5", cellspacing="0"):
-                        caption("Results for neighbors compared with entire set")
-                            
+
+            set_name = neighborsInSet["set"].strip().lower()
+            if set_name == "training":
+                perf = md["performance"]["fiveFoldICV"]
+            elif set_name == "test":
+                perf = md["performance"]["external"]
+
+            with td_tc:
+                p()
+                with table(border=1, cellpadding="5", cellspacing="0"):
+                    caption("Results for neighbors compared with entire set")
+        
+                    # Detect number of classes from the neighbors
+                    classes = self.compute_confusion_counts(neighborsInSet.get("neighbors", []))["classes"]
+        
+                    if md['propertyIsBinary'] and classes == [0, 1, 2]:
+                        # 3-class display
                         with tbody():
-                            
+                            with tr(style="background-color: #d3d3d3"):
+                                th("Chemicals")
+                                th("BA")
+                                th("Recall Class 0")
+                                th("Recall Class 1")
+                                th("Recall Class 2")
+        
+                            # Analogs from set
+                            analog_stats = self.compute_recall_stats(neighborsInSet["neighbors"], pred_threshold=0.5)
+        
+                            with tr():
+                                td("Analogs from set")
+                                td(get_formatted_value(False, analog_stats.get("BA"), 3))
+                                td(get_formatted_value(False, analog_stats.get(0), 3))
+                                td(get_formatted_value(False, analog_stats.get(1), 3))
+                                td(get_formatted_value(False, analog_stats.get(2), 3))
+        
+                            # Entire set
+                            with tr():
+                                td("Entire set")
+                                td(get_formatted_value(False, perf.get("BA"), 3))
+                                td(get_formatted_value(False, perf.get("RECALL_CLASS_0"), 3))
+                                td(get_formatted_value(False, perf.get("RECALL_CLASS_1"), 3))
+                                td(get_formatted_value(False, perf.get("RECALL_CLASS_2"), 3))
+        
+                        p("* BA=Balanced accuracy, Recall Class N = recall for class N")
+        
+                    elif md['propertyIsBinary']:
+                        # Binary display (unchanged)
+                        with tbody():
+                            with tr(style="background-color: #d3d3d3"):
+                                th("Chemicals")
+                                th("BA*")
+                                th("SN")
+                                th("SP")
+                            with tr():
+                                td("Analogs from set")
+                                td(get_formatted_value(False, neighborsInSet.get("BA"), 3))
+                                td(get_formatted_value(False, neighborsInSet.get("SN"), 3))
+                                td(get_formatted_value(False, neighborsInSet.get("SP"), 3))
+        
+                            with tr():
+                                td("Entire set")                                
+                                td(get_formatted_value(False, perf.get("BA"), 3))
+                                td(get_formatted_value(False, perf.get("SN"), 3))
+                                td(get_formatted_value(False, perf.get("SP"), 3))
+        
+                        p('* BA=Balanced accuracy, SN=Sensitivity, SP=Specificity')
+        
+                    else:
+                        # Regression display
+                        with tbody():
                             with tr(style="background-color: #d3d3d3"):
                                 th("Chemicals")
                                 th("MAE*")
-                            
                             with tr():
                                 td("Analogs from set")
                                 td(get_formatted_value(False, neighborsInSet["MAE"], 3))
-            
                             with tr():
                                 td("Entire set")
-                                
-                                if "train" in neighborsInSet["set"].lower():
-                                    td(get_formatted_value(False, md["performance"]["fiveFoldICV"]["MAE"], 3))    
-                                else:
-                                    td(get_formatted_value(False, md["performance"]["external"]["MAE"], 3))
-                
-                    p('* Mean absolute error in ' + md["unitsModel"])
+                                td(get_formatted_value(False, perf["MAE"], 3))
+        
+                        p('* Mean absolute error in ' + md["unitsModel"])
+
                     
         def addNeighborTileTable(self, report, neighbors):
                 
@@ -1071,12 +1461,19 @@ table.compact td {
                         nrs = self.NeighborSection()
                         
                         if report["neighborResultsPrediction"]:
+                            
+                            print(report["neighborResultsPrediction"]["set"])
                         
                             with tr():
                                 with td():
                                     nrs.write_neighbors(report, report["neighborResultsPrediction"])
+                                    # print(json.dumps(report["neighborResultsPrediction"],indent=4))
+                                    
 
                         if report["neighborResultsTraining"]:
+
+                            print(report["neighborResultsTraining"]["set"])
+
                                     
                             with tr():
                                 with td():

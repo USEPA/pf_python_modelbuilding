@@ -112,10 +112,10 @@ def train(qsar_method):
 
     # TODO we might want to have option to not use standardization at all- not needed for RF or XGB (only need for kNN)- standardization causes interoperability problems when loading pmml
 
-    if obj.get('include_standardization_in_pmml'):
-        include_standardization_in_pmml = obj.get('include_standardization_in_pmml', '').lower() == 'true'
+    if obj.get('scale_features') or obj.get("include_standardization_in_pmml"):
+        scale_features = obj.get('scale_features', '').lower() == 'true' or obj.get("include_standardization_in_pmml", "").lower() == "true"
     else:
-        abort(400, 'missing include_standardization_in_pmml')
+        abort(400, 'missing scale_features and/or include_standardization_in_pmml')
 
     if training_tsv is None:
         training_tsv = request.files.get('training_tsv').read().decode('UTF-8')
@@ -146,7 +146,7 @@ def train(qsar_method):
                                                           prediction_tsv=prediction_tsv,
                                                           remove_log_p=remove_log_p,
                                                           use_pmml_pipeline=use_pmml,
-                                                          include_standardization_in_pmml=include_standardization_in_pmml,
+                                                          scale_features=scale_features,
                                                           descriptor_names_tsv=embedding,
                                                           n_jobs=n_jobs, filterColumnsInBothSets=True)
 
@@ -177,17 +177,10 @@ def prediction_applicability_domain():
     """Generates applicability domain values"""
 
     obj = request.form
-
-    training_tsv = obj.get('training_tsv')  # Retrieves the training data as a TSV
-    test_tsv = obj.get('test_tsv')  # Retrieves the training data as a TSV
-
     applicability_domain = obj.get('applicability_domain')
 
-    if training_tsv is None:
-        training_tsv = request.files.get('training_tsv').read().decode('UTF-8')
-
-    if test_tsv is None:
-        test_tsv = request.files.get('test_tsv').read().decode('UTF-8')
+    test_tsv = _read_text_form_or_file("test_tsv")
+    training_tsv = _read_text_form_or_file("training_tsv")
 
     if obj.get('remove_log_p'):  # Sets boolean remove_log_p from string
         remove_log_p = obj.get('remove_log_p', '').lower() == 'true'
@@ -481,6 +474,14 @@ def cross_validate_fold(qsar_method):
                                hyperparameters=hyperparameters, n_jobs=n_jobs)
 
 
+
+def convert_starlette_jsonresponse_to_flask(resp):
+    body = resp.body.decode("utf-8")
+    # print(body)
+    data = json.loads(body)
+    return data, resp.status_code
+
+
 @app.route('/api/predictor_models/predictDB', methods=['POST', 'GET'])
 def predictDB():
     """Automates prediction and AD for single smiles using model in database
@@ -492,26 +493,40 @@ def predictDB():
         obj = request.args
     smiles = obj.get('smiles')  # Retrieves the model number to use
     model_id = obj.get('model_id')
+    identifier = obj.get('identifier')
     report_format = obj.get('report_format', 'json').lower()
     
     if report_format not in ['json', 'html']:
         report_format = 'json'
         
-    mp = ModelPredictor()
-    modelResultsJson = mp.predictFromDB(model_id, smiles)
-    
-    if "invalid" in modelResultsJson.lower():
-        return modelResultsJson, 400
-    
-    if report_format == "html":
-        rc = ReportCreator()
-        html = rc.create_html_report_from_json(modelResultsJson)
-        return html, 200
-    else:
-        return modelResultsJson, 200
+    # mp = ModelPredictor()
+    # results = mp.predictFromDB(model_id, smiles)
+    # print(type(results))
+    # print(json.dumps(results, indent=4))
+    #
+    #
+    # # if "invalid" in results.lower():
+    # #     return results, 400
+    #
+    # if report_format == "html":
+    #     rc = ReportCreator()
+    #     html = rc.create_html_report_from_json(json.dumps(results))
+    #     return html, 200
+    # else:
+    #     return results, 200
+    #
+    # return mp.predictFromDB(model_id, smiles, report_format), 200
 
-    return mp.predictFromDB(model_id, smiles, report_format), 200
+    from util.helpers import make_predictdb_response
 
+    response = make_predictdb_response(
+        model_id=model_id,
+        smiles=smiles,
+        identifier=identifier,
+        report_format=report_format
+    )
+    data, status = convert_starlette_jsonresponse_to_flask(response)
+    return data, status 
 
 @app.route('/api/predictor_models/predict_identifier', methods=['POST', 'GET'])
 def predict_identifier():
@@ -849,8 +864,10 @@ def model_coeffs(model_id):
     if model is None:
         abort(404, 'no stored model with id ' + model_id)
         
-    if hasattr(model, 'getOriginalRegressionCoefficients') and callable(getattr(model, 'getOriginalRegressionCoefficients')):
-        coeff_dict = model.getOriginalRegressionCoefficients()
+    if hasattr(model, 'getOriginalRegressionCoefficients2') and callable(getattr(model, 'getOriginalRegressionCoefficients2')):
+        y = model.df_training[model.df_training.columns[1]]
+        X = model.df_training[model.embedding]
+        coeff_dict = model.getOriginalRegressionCoefficients2(X, y)
         return coeff_dict, 200
     else:
         return "Cant return coefficients for " + model.qsar_method

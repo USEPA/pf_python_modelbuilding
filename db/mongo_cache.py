@@ -137,7 +137,8 @@ def _warn_mongo_cache_skip(
     fallback: str | None = None,
     log_warning: bool = True,
 ):
-    if not log_warning:
+    
+    if not log_warning or not _env_bool("MONGO_CACHE_ENABLED", True):
         return
     if fallback:
         logging.warning("Mongo cache skipped for key=%r: %s; fallback=%s", key, reason, fallback)
@@ -302,7 +303,7 @@ def _init_mongo():
         client = MongoClient(
             host=normalize_mongo_hosts(os.getenv("MONGO_HOST", "localhost")),
             port=int(os.getenv("MONGO_PORT", "27017")),
-            username=os.getenv("MONGO_USER", "root"),
+            username=os.getenv("MONGO_USER"),
             password=os.getenv("MONGO_PASSWORD"),
             authSource="admin",
             appname=os.getenv("PREDICTOR_MODELS_MONGO_APP_NAME", os.getenv("MONGO_APP_NAME", "predictor_models")),

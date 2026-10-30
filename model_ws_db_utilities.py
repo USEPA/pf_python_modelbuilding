@@ -11,8 +11,10 @@ import traceback
 from indigo import Indigo
 from indigo.renderer import IndigoRenderer
 import base64
+from pathlib import Path
 
-from API_Utilities import QsarSmilesAPI, DescriptorsAPI
+
+from API_Utilities import QsarSmilesAPI, DescriptorsAPI, SearchAPI
 from util.preprocessing_cache import standardization_cache, descriptor_cache
 
 from db.mongo_cache import (
@@ -26,6 +28,7 @@ from util import predict_constants as pc
 from model_registry import models
 from models import df_utilities as dfu
 from models.ModelBuilder import Model
+from util.missing_dsstox_records import _load_missing_dsstox_records_from_resources
 
 import StatsCalculator as stats
 import pandas as pd
@@ -56,29 +59,27 @@ from util.chemical_image_utils import build_render_image_url, get_render_smiles
 from utils import timer, print_first_row
 from applicability_domain import applicability_domain_utilities as adu
 from model_service_common.config import get_env as _get_env
+
+
 from model_service_common.postgres import postgres_connect_args
 
 # debug = False
 import logging
+from dis import dis
+
 
 STDIZER_API = _get_env('stdizer.url', 'STDIZER_API', default='http://stdizer-api:8200/api/stdizer')
 DESCRIPTORS_API = _get_env('descriptors.url', 'DESCRIPTORS_API', default='http://descriptors-api:8804/api/descriptors')
+RESOLVER_API = _get_env('resolver.url', 'RESOLVER_API', default='http://resolver-api:8600/api/resolver')
 
 logging.getLogger('sqlalchemy').setLevel(logging.ERROR)
 
 fk_dsstox_snapshot_id = 1  # DSSTOX Snapshot 04/23 (Physchem models were created 2024-02-29), if use fk = 2 or 3 will have more missing records
 
 # Following records are cids in the physchem models that didnt make it into the dsstox_records table for fk_dsstox_snapshot_id = 1 (dsstox changed slightly) 
-# Following was created by ModelInitializer.findMissingDsstoxRecordsInPhyschemModelDatasets()
-dict_missing_dsstox_records = {    
-               # "DTXCID001783033": {"smiles": "[H][C@]12[C@@H](Cl)[C@H](Cl)[C@](C(Cl)Cl)([C@@H](Cl)[C@@H]1Cl)C2(C)C(Cl)Cl"},#has no matching sid in dsstox
-               "DTXCID201784601": {"smiles": "CC[C@@H]1CCC[C@H]1C", "sid": "DTXSID2075055", "casrn": "930-90-5", "name": "trans-1-Methyl-2-ethylcyclopentane"},
-               "DTXCID401783809": {"smiles": "[H][C@]12CO[S@](=O)OC[C@@]1([H])[C@@]1(Cl)C(Cl)=C(Cl)[C@]2(Cl)C1(Cl)Cl", "sid": "DTXSID8037540", "casrn": "33213-65-9", "name": "Endosulfan II"},
-               "DTXCID501782911": {"smiles": "CN1C[C@@]2(C=C)[C@@H]3C[C@H]4OC[C@@H]3[C@@H]1[C@@H]2[C@@]41C(=O)NC2=CC=CC=C12", "sid": "DTXSID40878487", "casrn": "509-15-9", "name": "Gelsemine"},
-               "DTXCID501782985": {"smiles": "[H][C@]12CC(Cl)(Cl)[C@](CCl)([C@@H](Cl)[C@@H]1Cl)C2(CCl)CCl", "sid": "DTXSID80874069", "casrn": "51775-36-1", "name": "2,2,5-endo,6-exo,8,9,10-Heptachlorobornane"},
-               "DTXCID501783733": {"smiles": "[H][C@]12O[C@@]1([H])[C@@]1([H])[C@@]([H])([C@H]2Cl)[C@@]2(Cl)C(Cl)=C(Cl)[C@]1(Cl)C2(Cl)Cl", "sid": "DTXSID1024126", "casrn": "1024-57-3", "name": "Heptachlor epoxide B"},
-               "DTXCID601783831": {"smiles": "[H][C@]12CO[S@@](=O)OC[C@@]1([H])[C@@]1(Cl)C(Cl)=C(Cl)[C@]2(Cl)C1(Cl)Cl", "sid": "DTXSID9037539", "casrn": "959-98-8", "name": "Endosulfan I"},
-               "DTXCID701521422": {"smiles": "[H][C@@]12CCCC[C@@]1([H])CCCC2", "sid": "DTXSID90883405", "casrn": "493-02-7", "name": "trans-Decahydronaphthalene"}}
+# Following was created by models/db_utilities/dsstox_db_utilities.findMissingDsstoxRecordsInPhyschemModelDatasets()
+
+dict_missing_dsstox_records = _load_missing_dsstox_records_from_resources()
 
 USE_TEMPORARY_MODEL_PLOTS = False
 
@@ -337,6 +338,8 @@ class ModelInitializer:
                     stats[stat_name] = stat_value
 
             model.modelStatistics = stats
+            
+            # print(stats)
 
         except SQLAlchemyError as ex:
             print("error getting stats for modelId=" + str(model.modelId))
@@ -369,7 +372,7 @@ class ModelInitializer:
 
     def get_cv_predictions(self, session, model: Model):
         sql = text("""
-            SELECT dp.canon_qsar_smiles, dp.qsar_property_value, p.qsar_predicted_value
+            SELECT dp.canon_qsar_smiles, dp.qsar_property_value, p.qsar_predicted_value, s.id
             FROM qsar_datasets.datasets d
             JOIN qsar_datasets.data_points dp ON d.id = dp.fk_dataset_id
             JOIN qsar_datasets.data_points_in_splittings dpis ON dp.id = dpis.fk_data_point_id
@@ -381,6 +384,88 @@ class ModelInitializer:
 
         try:
             results = session.execute(sql, {'model_id': model.modelId})
+            df = pd.DataFrame(results, columns=["id", "exp", "pred", "cv_fold"])
+            df.cv_fold = df.cv_fold.apply(lambda x: x - 1)
+            return df
+
+        except SQLAlchemyError as ex:
+            print(f"An error occurred: {ex}")
+        finally:
+            session.close()
+
+    def get_external_dataset_name(self, session, model: Model):
+        if hasattr(model, "external_dataset_name") and model.external_dataset_name:
+            return model.external_dataset_name
+
+        logging.debug("Getting external dataset name")
+
+        sql = text("""
+            select external_dataset_name
+            from qsar_models.models
+            where id = :model_id
+            """)
+        
+        try:
+            results = session.execute(sql, {"model_id": model.modelId})
+            row = results.fetchone()
+            if row:
+                return row[0]
+            else:
+                return None
+        except SQLAlchemyError as ex:
+            print(f"An error occurred: {ex}")
+            return None
+        finally:
+            session.close()
+
+    def get_external_dataset_description(self, session, model: Model):
+        if hasattr(model, "external_dataset_description") and model.external_dataset_description:
+            return model.external_dataset_description
+
+        logging.debug("Getting external dataset description")
+
+        sql = text("""
+            select d.description
+            from qsar_models.models m
+            join qsar_datasets.datasets d
+                on m.external_dataset_name = d.name
+            where m.id = :model_id
+            """)
+        
+        try:
+            results = session.execute(sql, {"model_id": model.modelId})
+            row = results.fetchone()
+            if row:
+                return row[0]
+            else:
+                return None
+        except SQLAlchemyError as ex:
+            print(f"An error occurred: {ex}")
+            return None
+        finally:
+            session.close()
+
+    def get_external_predictions(self, session, model: Model, external_dataset_name: str=None):
+
+        logging.debug("Getting model external set TSVs")
+
+        sql = text("""
+            select dp.canon_qsar_smiles, dp.qsar_property_value, p.qsar_predicted_value
+            from qsar_models.predictions p
+            join qsar_datasets.data_points dp
+                on dp.canon_qsar_smiles = p.canon_qsar_smiles
+            join qsar_datasets.datasets d
+                on d.id = dp.fk_dataset_id
+            where
+                p.fk_model_id = :model_id and
+                p.fk_splitting_id = :fk_splitting_id and
+                d.name = :dataset_name;
+            """)
+        # print(sql)
+        try:
+            results = session.execute(sql, {'model_id': model.modelId,
+                                            'fk_splitting_id': 43,
+                                            'dataset_name': external_dataset_name})
             df = pd.DataFrame(results, columns=["id", "exp", "pred"])
             return df
 
@@ -388,6 +473,46 @@ class ModelInitializer:
             print(f"An error occurred: {ex}")
         finally:
             session.close()
+        
+    def get_dsstox_records_for_dataset_external(self, session, model: Model, external_dataset_name: str=None):
+        try:
+            # Get a connection from the session
+            connection = session.connection()
+
+            # SQL query to retrieve bytes
+            
+            # TODO: need to fix because the dtxcid may have changed so that the dsstox record will be retrieved
+
+            # Note: in the data_points table, sometimes the qsar_dtxcid is pipe delimited pair of cids
+            sql = """
+                SELECT dp.canon_qsar_smiles as "canonicalSmiles", dr.dtxsid as sid, dr.dtxcid as cid, dr.casrn, dr.preferred_name as "name" , dr.smiles, dr.indigo_inchi_key as "inchiKey"
+                    FROM qsar_datasets.datasets d
+                    JOIN qsar_datasets.data_points dp ON dp.fk_dataset_id = d.id
+                    LEFT JOIN qsar_models.dsstox_records dr ON dr.dtxcid = split_part(dp.qsar_dtxcid, '|', 1)
+                """                
+
+            sql = text(sql + "\nWHERE d.name = :datasetName and dr.fk_dsstox_snapshot_id = :fk_dsstox_snapshot_id;")
+
+            # print(sql)
+
+            # Execute the query with the parameter
+            result = connection.execute(sql, {"datasetName": external_dataset_name, "fk_dsstox_snapshot_id": fk_dsstox_snapshot_id})
+
+            # Convert result to DataFrame
+            df = pd.DataFrame(result.fetchall(), columns=result.keys())
+
+            model.df_dsstoxRecords_external = df;
+            
+            none_sid_smiles = df[df['sid'].isnull()]['canonicalSmiles']
+
+            if len(none_sid_smiles) > 0:
+                print(model.modelId, "Have canonicalSmiles in dataset that isn't in dsstox records:", none_sid_smiles)
+
+            return df
+
+        except Exception as e:
+            print(f"Exception occurred: {e}")
+            return None
 
     def get_model_details(self, m: Model, session):
         """
@@ -408,8 +533,8 @@ class ModelInitializer:
                 self.row_to_model_details(m, row)
 
         except Exception as ex:
-            ex.with_traceback()
             print(f"Exception occurred: {ex}")
+            raise
 
     def replace_id_with_dsstox_record(self, df_set, df_dsstoxRecords):
 
@@ -446,7 +571,7 @@ class ModelInitializer:
         ]: 
             model.unitsDisplay = pc.MG_L  # units that program office wants (Dashboard uses mol/L)
 
-    @timer
+    # @timer
     def initModel(self, model_id):
         if model_cache.model_artifact_cache_enabled():
             try:
@@ -545,6 +670,16 @@ class ModelInitializer:
 
             logging.debug(f"model_description with added metadata:{model.get_model_description_pretty()}")
             logging.info(f"Successfully initialized model_id={model_id}")
+
+            model.external_dataset_name = self.get_external_dataset_name(session, model)
+            if model.external_dataset_name:
+                self.get_dsstox_records_for_dataset_external(session, model=model, external_dataset_name=model.external_dataset_name)
+                self.get_external_instances(session, model)
+                model.external_dataset_description = self.get_external_dataset_description(session, model)
+                model.df_preds_external = self.get_external_predictions(session, model=model, external_dataset_name=model.external_dataset_name)  # Get external set predictions
+                # model.num_external = model.df_preds_external.shape[0]
+    
+            logging.debug(f"model_description with added metadata:{model.get_model_description_pretty()}")
             return model
 
         except Exception:
@@ -640,7 +775,8 @@ class ModelInitializer:
 
             sql = text(sql)
 
-            # print(sql)
+            # print("in get_dsstox_records_for_dataset(), sql=", sql)
+
 
             # Execute the query with the parameter
             result = connection.execute(sql, {"datasetName": model.datasetName, "fk_dsstox_snapshot_id": fk_dsstox_snapshot_id})
@@ -649,43 +785,81 @@ class ModelInitializer:
             df = pd.DataFrame(result.fetchall(), columns=result.keys())
 
             for row_index, row in df[df["sid"].isnull()].iterrows():
-                fallback_record = dict_missing_dsstox_records.get(row.get("cid"))
-                if fallback_record:
+                identifier = row.get("cid")
+                
+                if identifier in dict_missing_dsstox_records:                
+                    fallback_record = dict_missing_dsstox_records.get(identifier)
                     df.at[row_index, "sid"] = fallback_record.get("sid")
                     df.at[row_index, "casrn"] = fallback_record.get("casrn")
                     df.at[row_index, "name"] = fallback_record.get("name")
                     df.at[row_index, "smiles"] = fallback_record.get("smiles")
+                    # logging.info(f"from dict_missing_dsstox_records, for cid={identifier}, sid={fallback_record.get('sid')}")
+                
+                else:
+                    try:
+                        # print(row.get("canonicalSmiles"), identifier)
+                        chemicals, code = SearchAPI.call_resolver_get(RESOLVER_API, identifier)
+                        
+                        if code == 200 and len(chemicals)>0:
+                            fallback_record = chemicals[0]["chemical"]
+                            # logging.info(f"from resolver, for cid={identifier}, sid={fallback_record.get('sid')}")
+                            df.at[row_index, "sid"] = fallback_record.get("sid")
+                            df.at[row_index, "casrn"] = fallback_record.get("casrn")
+                            df.at[row_index, "name"] = fallback_record.get("name")
+                            df.at[row_index, "smiles"] = fallback_record.get("smiles")
+                            
+                            #TODO store in _MISSING_NEIGHBOR_DSS_TOX_CACHE so can look up without requerying
+                            
+                        else:
+                            logging.warn("Couldnt find " + identifier + " using resolver")
+                            df.at[row_index, "name"] = identifier
+                            
+                    except Exception as exc:
+                        # traceback.print_exc()   
+                        logging.exception("Resolver lookup failed for identifier=%s", identifier)
+                
 
             model.df_dsstoxRecords = df
+            # print("in get_dsstox_records_for_dataset(), model.df_dsstoxRecords", model.df_dsstoxRecords)
             
             none_sid_smiles = df[df['sid'].isnull()]['canonicalSmiles']
 
             if len(none_sid_smiles) > 0:
-                print(model.modelId, "Have canonicalSmiles in dataset that isn't in dsstox records:", none_sid_smiles)
-
+                print(model.modelId, "Have canonicalSmiles in dataset that isn't in dsstox records:\n", none_sid_smiles)
+            
+            # df.to_csv(Path(os.getenv("PROJECT_ROOT")) / "df_dsstoxRecords.csv")
+            
             return df
 
         except Exception as e:
-            print(f"Exception occurred: {e}")
+            # traceback.print_exc()   
+            # print(f"Exception occurred: {e}")
+            logging.exception("Failed to get dsstox record")
             return None
 
-    def get_training_prediction_instances(self, session, model:Model):
+    @staticmethod
+    def get_training_prediction_instances(session, model:Model):
         logging.debug("Getting model training/prediction set TSVs")
 
         instance_header = f"ID\tProperty\t{model.headersTsv}\r\n"
         sql = text("""
-            SELECT dp.canon_qsar_smiles, dp.qsar_property_value, dv.values_tsv, dpis.split_num
+            SELECT dp.canon_qsar_smiles, dp.qsar_property_value, dv.values_tsv, dpis.split_num, s.id as fold_id
             FROM qsar_datasets.data_points dp
             JOIN qsar_descriptors.descriptor_values dv ON dp.canon_qsar_smiles = dv.canon_qsar_smiles
             JOIN qsar_datasets.data_points_in_splittings dpis ON dpis.fk_data_point_id = dp.id
+            JOIN qsar_datasets.splittings s ON dpis.fk_splitting_id = s.id
             WHERE dp.fk_dataset_id = :datasetId
             AND dv.fk_descriptor_set_id = :descriptorSetId
             AND dpis.fk_splitting_id = :splittingId
+            AND dv.values_tsv IS NOT NULL
             ORDER BY dp.canon_qsar_smiles;
             """)
 
         sb_training = [instance_header]
         sb_prediction = [instance_header]
+        
+        training_fold_data = []
+        # prediction_fold_data = []
 
         counter_train = 0
         counter_prediction = 0
@@ -695,8 +869,8 @@ class ModelInitializer:
                                             'splittingId': model.splittingId})
 
             for row in results:
-                chemical_id, qsar_property_value, descriptors, split_num = row
-                instance = self.generate_instance(chemical_id, qsar_property_value, descriptors)
+                chemical_id, qsar_property_value, descriptors, split_num, fold_id = row
+                instance = ModelInitializer.generate_instance(chemical_id, qsar_property_value, descriptors)
 
                 if instance is None:
                     logging.debug(f"{id}\tnull instance\tdatasetName={model.datasetName}\tdescriptorSetName={model.descriptorSetName}")
@@ -704,14 +878,25 @@ class ModelInitializer:
 
                 if split_num == 0:
                     sb_training.append(instance)
+                    training_fold_data.append((chemical_id, fold_id - 1))
                     counter_train += 1
 
                 elif split_num == 1:
                     sb_prediction.append(instance)
+                    # prediction_fold_data.append((chemical_id, fold_id))
                     counter_prediction += 1
 
             model.df_training = dfu.load_df(''.join(sb_training))
             model.df_prediction = dfu.load_df(''.join(sb_prediction))
+            
+            # Add fold information as separate columns (won't break TSV format since it's added post-load)
+            if training_fold_data:
+                df_training_folds = pd.DataFrame(training_fold_data, columns=['ID', 'cv_fold'])
+                model.df_training = model.df_training.merge(df_training_folds, on='ID', how='left')
+            
+            # if prediction_fold_data:
+            #     df_prediction_folds = pd.DataFrame(prediction_fold_data, columns=['ID', 'cv_fold_id'])
+            #     model.df_prediction = model.df_prediction.merge(df_prediction_folds, on='ID', how='left')
 
             model.num_training = model.df_training.shape[0]
             model.num_prediction = model.df_prediction.shape[0]
@@ -725,8 +910,72 @@ class ModelInitializer:
             print(f"An error occurred: {ex}")
         finally:
             pass
+    
+    @staticmethod
+    def get_external_instances(session, model:Model):
+        # TODO: Finish implementation
+        logging.debug("Getting model external set TSVs")
 
-    def generate_instance(self, chemical_id, qsar_property_value, descriptors):
+        if model.headersTsv is None:
+            sql = text("""
+            select headers_tsv from qsar_descriptors.descriptor_sets ds
+            where ds.name=:descriptorSetName
+            """)
+            try:
+                results = session.execute(sql, {'descriptorSetName': model.descriptorSetName}).fetchone()
+                instance_header = "ID\tProperty\t" + results[0] + "\r\n"
+            except Exception as e:
+                logging.error(f"Error occurred while fetching external instance header: {e}")
+                pass
+        else:
+            instance_header = f"ID\tProperty\t{model.headersTsv}\r\n"
+        
+        sql = text("""
+            select dp.canon_qsar_smiles, dp.qsar_property_value, dv.values_tsv
+            from qsar_datasets.data_points dp
+            join qsar_datasets.datasets d
+                on dp.fk_dataset_id = d.id
+            join qsar_descriptors.descriptor_values dv
+                on dp.canon_qsar_smiles = dv.canon_qsar_smiles
+            join qsar_descriptors.descriptor_sets ds
+                on dv.fk_descriptor_set_id = ds.id
+            where d.name = :datasetName
+            and ds.name = :descriptorSetName
+            AND dv.values_tsv IS NOT NULL
+            order by dp.canon_qsar_smiles;
+            """)
+
+        sb_external = [instance_header]
+
+        counter_external = 0
+
+        try:
+            results = session.execute(sql, {'datasetName': model.external_dataset_name, 'descriptorSetName': model.descriptorSetName})
+
+            for row in results:
+                chemical_id, qsar_property_value, descriptors = row
+                instance = ModelInitializer.generate_instance(chemical_id, qsar_property_value, descriptors)
+
+                if instance is None:
+                    logging.debug(f"{id}\tnull instance\tdatasetName={model.external_dataset_name}\tdescriptorSetName={model.descriptorSetName}")
+                    continue
+
+                sb_external.append(instance)
+                counter_external += 1
+
+            model.df_external = dfu.load_df("".join(sb_external))
+
+            model.num_external = model.df_external.shape[0]
+            
+            logging.debug(f"external_set shape:{model.df_external.shape}")
+
+        except SQLAlchemyError as ex:
+            print(f"An error occurred: {ex}")
+        finally:
+            pass
+    
+    @staticmethod
+    def generate_instance(chemical_id, qsar_property_value, descriptors):
         return f"{chemical_id}\t{qsar_property_value}\t{descriptors}\n"
     
     def getModelMetaDataQuery(self):
@@ -853,7 +1102,7 @@ class ModelInitializer:
         if "qsar_method_version" in details:
             m.qsar_method_version = details['qsar_method_version']
 
-        m.include_standardization_in_pmml = details['include_standardization_in_pmml']
+        m.scale_features = details.get("include_standardization_in_pmml", False) or details.get("scale_features", False)
 
         # Parse JSON for dsstox_mapping_strategy
         dsstox_mapping = json.loads(m.dsstox_mapping_strategy)
@@ -890,7 +1139,9 @@ class ModelDetails:
         else:
             self.propertyDescription = None
             
-        self.propertyIsBinary = model.is_binary
+        self.propertyIsBinary = model.is_binary                
+        if hasattr(model, 'num_categories'):
+            self.numCategories = model.num_categories
 
         self.datasetName = model.datasetName
         
@@ -937,6 +1188,7 @@ class ModelResults:
             "predictionError": self.predictionError,
             "adEstimates": self.adEstimates
         }
+
 
 def _sanitize_api_chemical_identifiers(chemical):
     if not isinstance(chemical, dict):
@@ -1141,6 +1393,7 @@ class ModelPredictor:
 
     @staticmethod
     def _prediction_to_obj(prediction):
+
         def _sanitize_prediction_payload(value):
             if isinstance(value, list):
                 return [_sanitize_prediction_payload(item) for item in value]
@@ -1186,7 +1439,7 @@ class ModelPredictor:
         return json.dumps({"error": str(prediction)})
 
     @staticmethod
-    def _preview_log_value(value, max_len: int = 500) -> str:
+    def _preview_log_value(value, max_len: int=500) -> str:
         if isinstance(value, pd.DataFrame):
             return f"DataFrame rows={len(value.index)} cols={list(value.columns[:10])}"
         if isinstance(value, dict):
@@ -1200,7 +1453,7 @@ class ModelPredictor:
         return text
 
     @staticmethod
-    def _preview_smiles_batch(smiles_values, max_items: int = 10, max_len: int = 160) -> str:
+    def _preview_smiles_batch(smiles_values, max_items: int=10, max_len: int=160) -> str:
         if smiles_values is None:
             return "[]"
 
@@ -1828,6 +2081,7 @@ class ModelPredictor:
                     model._prediction_property_by_id = model.df_prediction.set_index('ID')['Property'].to_dict()
 
             model._dsstox_by_smiles = self._to_lookup(model.df_dsstoxRecords, 'canonicalSmiles')
+                    
             model._preds_test_by_id = self._to_lookup(model.df_preds_test, 'id', ['exp', 'pred'])
             model._preds_training_cv_by_id = self._to_lookup(model.df_preds_training_cv, 'id', ['exp', 'pred'])
 
@@ -1956,6 +2210,14 @@ class ModelPredictor:
 
         self.addLinks(modelDetails, fileAPI)
         self.addPerformance(modelDetails)
+        
+        modelDetails.performance["train"]["N"] = model.num_training
+        modelDetails.performance["fiveFoldICV"]["N"] = model.num_training
+        modelDetails.performance["external"]["N"] = model.num_prediction  # TODO: rename to prediction 
+
+        # TODO later will have separate external set which is separate from prediction set 
+        # if model.num_external is not None:
+        #     modelDetails.performance["external"]["n"] = model.num_external
 
         payload = dict(modelDetails.__dict__)
         payload = normalize_log_koc_model_details(payload, model.modelId)
@@ -2144,15 +2406,16 @@ class ModelPredictor:
 
         return results
 
+
     def _determine_applicability_domain_batch(self, model, applicability_domain_name, df_prediction):
         if df_prediction is None or df_prediction.empty:
             return []
-
+    
         if applicability_domain_name == pc.Applicability_Domain_TEST_Embedding_Euclidean:
             fast_results = self._fast_test_embedding_euclidean_ad_batch(model, applicability_domain_name, df_prediction)
             if fast_results is not None:
                 return fast_results
-
+    
         output, ad_cutoff = adu.generate_applicability_domain_with_preselected_descriptors_from_dfs(
             train_df=model.df_training,
             test_df=df_prediction,
@@ -2161,17 +2424,49 @@ class ModelPredictor:
             applicability_domain=applicability_domain_name,
             filterColumnsInBothSets=True,
         )
-
-        return [
-            self._build_applicability_domain_result_from_row(
-                model,
+    
+        if output is None or output.empty:
+            return [
+                {
+                    "AD": False,
+                    "adMethod": {"name": applicability_domain_name},
+                }
+                for _ in range(len(df_prediction.index))
+            ]
+    
+        # Prefer explicit row-position alignment if present
+        if '_row_pos' in output.columns:
+            output = output.sort_values('_row_pos').reset_index(drop=True)
+    
+        # Fallback if output row count doesn't match input
+        if len(output.index) != len(df_prediction.index):
+            logging.warning(
+                "AD output row count mismatch; attempting to align by idTest where possible. "
+                "ad=%s output_rows=%s input_rows=%s",
                 applicability_domain_name,
-                output.iloc[row_pos],
-                ad_cutoff,
+                len(output.index),
+                len(df_prediction.index),
             )
-            for row_pos in range(len(output.index))
-        ]
-
+    
+            input_ids = df_prediction.iloc[:, 0].tolist()
+            if 'idTest' in output.columns:
+                output = output.set_index('idTest').reindex(input_ids).reset_index()
+            else:
+                output = output.iloc[:len(df_prediction.index)].copy()
+    
+        results = []
+        for row_pos in range(len(df_prediction.index)):
+            row = output.iloc[row_pos]
+            results.append(
+                self._build_applicability_domain_result_from_row(
+                    model,
+                    applicability_domain_name,
+                    row,
+                    ad_cutoff,
+                )
+            )
+    
+        return results
     def _determine_applicability_domains_batch(self, model, df_prediction):
         row_count = 0 if df_prediction is None else len(df_prediction.index)
         results_by_row = [[] for _ in range(row_count)]
@@ -2401,7 +2696,10 @@ class ModelPredictor:
         model_results.predictionValueUnitsModel = pred_value
         model_results.unitsModel = model.unitsModel
 
-        self.setExpValue(chemical, model, model_results)
+        if generate_report and (neighbor_results_training is None or neighbor_results_prediction is None):
+            neighbor_results_training, neighbor_results_prediction = self.addNeighborsFromSets(model, model_results, df_prediction)
+
+        self.setExpValue(chemical, model, model_results, neighbor_results_training, neighbor_results_prediction)
 
         uc = self._units_converter
         average_mass = chemical.get("averageMass")
@@ -2606,7 +2904,7 @@ class ModelPredictor:
             )
             return (
                 self._calculate_descriptors_batch_subset(descriptors_api, left_subset, descriptor_service, split_depth + 1)
-                + self._calculate_descriptors_batch_subset(descriptors_api, right_subset, descriptor_service, split_depth + 1)
+                +self._calculate_descriptors_batch_subset(descriptors_api, right_subset, descriptor_service, split_depth + 1)
             )
 
         if isinstance(df_batch, pd.DataFrame):
@@ -2839,6 +3137,7 @@ class ModelPredictor:
 
         report_model_details = model_details_dict if include_model_details else None
         standardized_results = self._standardize_smiles_batch(STDIZER_API, smiles_list, model)
+        
         return self._predict_model_smiles_batch_from_standardized_results(
             model,
             DESCRIPTORS_API,
@@ -2850,7 +3149,7 @@ class ModelPredictor:
 
     def _predict_from_db_batch(self, model_id, smiles_list, include_model_details=True):
 
-        print(f"_predict_from_db_batch: {model_id} and {STDIZER_API}, {DESCRIPTORS_API} for {len(smiles_list)} SMILES")
+        # print(f"_predict_from_db_batch: {model_id} and {STDIZER_API}, {DESCRIPTORS_API} for {len(smiles_list)} SMILES")
 
         if not smiles_list:
             return []
@@ -2932,7 +3231,7 @@ class ModelPredictor:
                 generate_report=True,
             )
             cache_entries = []
-
+            
             for idx, cache_key, prediction in zip(missing_indices, missing_cache_keys, generated_results):
                 prediction_obj = self._prediction_from_cached_value(prediction)
                 results[idx] = prediction_obj
@@ -2960,7 +3259,7 @@ class ModelPredictor:
         :return:
         """
 
-        print(f"predictFromDB: {model_id} and {STDIZER_API}, {DESCRIPTORS_API} for {len(smiles)} SMILES")
+        # print(f"predictFromDB: {model_id} and {STDIZER_API}, {DESCRIPTORS_API} for {len(smiles)} SMILES")
 
         if isinstance(smiles, str):
             predictions = self._predict_from_db_batch(
@@ -2979,7 +3278,7 @@ class ModelPredictor:
 
     def addPerformance(self, md: ModelDetails):
         ms = md.modelStatistics or {}
-
+    
         def set_metric(block: dict, out_key: str, *candidates: str):
             """Put first existing metric from candidates into block[out_key]."""
             for k in candidates:
@@ -2987,30 +3286,84 @@ class ModelPredictor:
                     block[out_key] = ms[k]
                     return
             block[out_key] = None
-
+    
         md.performance = {}
-
+    
         md.performance["train"] = {}
-        set_metric(md.performance["train"], "R2", "PearsonRSQ_Training", "R2_Training")
-        set_metric(md.performance["train"], "RMSE", "RMSE_Training")
-        set_metric(md.performance["train"], "MAE", "MAE_Training")
-
         md.performance["fiveFoldICV"] = {}
-        set_metric(md.performance["fiveFoldICV"], "R2", "PearsonRSQ_CV_Training", "PearsonRSQ_CV")
-        set_metric(md.performance["fiveFoldICV"], "RMSE", "RMSE_CV_Training", "RMSE_CV", "RMSE_CV_Train")
-        set_metric(md.performance["fiveFoldICV"], "MAE", "MAE_CV_Training", "MAE_CV")
-
-        md.performance["external"] = {}
-        set_metric(md.performance["external"], "R2", "PearsonRSQ_Test", "R2_Test")
-        set_metric(md.performance["external"], "RMSE", "RMSE_Test")
-        set_metric(md.performance["external"], "MAE", "MAE_Test")
-
+        md.performance["external"] = {}   # TODO rename to "prediction"
         md.performance["externalAD"] = {}
-        set_metric(md.performance["externalAD"], "MAE_inside_AD", "MAE_Test_inside_AD")
-        set_metric(md.performance["externalAD"], "MAE_outside_AD", "MAE_Test_outside_AD")
-        set_metric(md.performance["externalAD"], "Fraction_inside_AD", "Coverage_Test")
-
+    
+        num_categories = getattr(md, "num_categories", None)
+        if num_categories is None:
+            num_categories = getattr(md, "numCategories", None)
+    
+        is_multiclass_3 = bool(md.propertyIsBinary and num_categories == 3)
+    
+        if md.propertyIsBinary and not is_multiclass_3:
+            # Standard binary classification
+            set_metric(md.performance["train"], "A", "Concordance_Training")
+            set_metric(md.performance["train"], "BA", "BA_Training")
+            set_metric(md.performance["train"], "SN", "SN_Training")
+            set_metric(md.performance["train"], "SP", "SP_Training")
+    
+            set_metric(md.performance["fiveFoldICV"], "BA", "BA_CV_Training")
+            set_metric(md.performance["fiveFoldICV"], "SN", "SN_CV_Training")
+            set_metric(md.performance["fiveFoldICV"], "SP", "SP_CV_Training")
+    
+            set_metric(md.performance["external"], "A", "Concordance_Test")
+            set_metric(md.performance["external"], "BA", "BA_Test")
+            set_metric(md.performance["external"], "SN", "SN_Test")
+            set_metric(md.performance["external"], "SP", "SP_Test")
+    
+            set_metric(md.performance["externalAD"], "BA_inside_AD", "BA_Test_inside_AD")
+            set_metric(md.performance["externalAD"], "BA_outside_AD", "BA_Test_outside_AD")
+            set_metric(md.performance["externalAD"], "Fraction_inside_AD", "Coverage_Test")
+    
+        elif is_multiclass_3:
+            # 3-class classification: use recalls instead of SN/SP
+            set_metric(md.performance["train"], "A", "Concordance_Training")
+            set_metric(md.performance["train"], "BA", "BA_Training")
+            set_metric(md.performance["train"], "RECALL_CLASS_0", "RECALL_CLASS_0_Training")
+            set_metric(md.performance["train"], "RECALL_CLASS_1", "RECALL_CLASS_1_Training")
+            set_metric(md.performance["train"], "RECALL_CLASS_2", "RECALL_CLASS_2_Training")
+    
+            set_metric(md.performance["fiveFoldICV"], "BA", "BA_CV_Training")
+            set_metric(md.performance["fiveFoldICV"], "RECALL_CLASS_0", "RECALL_CLASS_0_CV_Training")
+            set_metric(md.performance["fiveFoldICV"], "RECALL_CLASS_1", "RECALL_CLASS_1_CV_Training")
+            set_metric(md.performance["fiveFoldICV"], "RECALL_CLASS_2", "RECALL_CLASS_2_CV_Training")
+    
+            set_metric(md.performance["external"], "A", "Concordance_Test")
+            set_metric(md.performance["external"], "BA", "BA_Test")
+            set_metric(md.performance["external"], "RECALL_CLASS_0", "RECALL_CLASS_0_Test")
+            set_metric(md.performance["external"], "RECALL_CLASS_1", "RECALL_CLASS_1_Test")
+            set_metric(md.performance["external"], "RECALL_CLASS_2", "RECALL_CLASS_2_Test")
+    
+            set_metric(md.performance["externalAD"], "BA_inside_AD", "BA_Test_inside_AD")
+            set_metric(md.performance["externalAD"], "BA_outside_AD", "BA_Test_outside_AD")
+            set_metric(md.performance["externalAD"], "Fraction_inside_AD", "Coverage_Test")
+    
+        else:
+            # Regression
+            set_metric(md.performance["train"], "R2", "PearsonRSQ_Training", "R2_Training")
+            set_metric(md.performance["train"], "RMSE", "RMSE_Training")
+            set_metric(md.performance["train"], "MAE", "MAE_Training")
+    
+            set_metric(md.performance["fiveFoldICV"], "R2", "PearsonRSQ_CV_Training", "PearsonRSQ_CV")
+            set_metric(md.performance["fiveFoldICV"], "RMSE", "RMSE_CV_Training", "RMSE_CV", "RMSE_CV_Train")
+            set_metric(md.performance["fiveFoldICV"], "MAE", "MAE_CV_Training", "MAE_CV")
+    
+            set_metric(md.performance["external"], "R2", "PearsonRSQ_Test", "R2_Test")
+            set_metric(md.performance["external"], "RMSE", "RMSE_Test")
+            set_metric(md.performance["external"], "MAE", "MAE_Test")
+    
+            set_metric(md.performance["externalAD"], "MAE_inside_AD", "MAE_Test_inside_AD")
+            set_metric(md.performance["externalAD"], "MAE_outside_AD", "MAE_Test_outside_AD")
+            set_metric(md.performance["externalAD"], "Fraction_inside_AD", "Coverage_Test")
+    
         md.modelStatistics = None
+    
+    
     
     def smiles_to_base64(self, smiles_string, width=400, height=400):
         '''
@@ -3019,12 +3372,16 @@ class ModelPredictor:
         '''
         return _render_smiles_to_base64_cached(smiles_string, width=width, height=height)
     
-    def setExpValue(self, chemical, model, modelResults:ModelResults):
+    def setExpValue(self, chemical, model, modelResults:ModelResults, neighborResultsTraining, neighborResultsPrediction):
 
         qsarSmiles = chemical["canonicalSmiles"]
-
+                
+        # it is possible that qsarSmiles will be same structure but have different string (i.e. not 100% canonical)
+        # there are multiple instances where it didnt detect an experimental value because the smiles was written differently 
+        #  TODO look up by inchiKey as well?
+        
         training_lookup = getattr(model, "_training_property_by_id", None)
-        if training_lookup and qsarSmiles in training_lookup:
+        if training_lookup and qsarSmiles in training_lookup:  # TMM why do we need both training_lookup and df_training?
             modelResults.experimentalValueUnitsModel = training_lookup[qsarSmiles]
             modelResults.experimentalValueSet = "Training"
         else:
@@ -3042,6 +3399,19 @@ class ModelPredictor:
             if not matching_row_test.empty:
                 modelResults.experimentalValueUnitsModel = matching_row_test['Property'].values[0]
                 modelResults.experimentalValueSet = "Test"
+                
+        if modelResults.experimentalValueSet is None:
+            cid = chemical.get("cid")
+            if isinstance(cid, str) and cid.strip() and cid != "N/A":
+                for set_name, report in (("Training", neighborResultsTraining), ("Test", neighborResultsPrediction)):
+                    neighbors = (report or {}).get("neighbors") or []
+                    if neighbors and neighbors[0].get("cid") == cid and neighbors[0].get("exp") is not None:
+                        modelResults.experimentalValueSet = set_name
+                        modelResults.experimentalValueUnitsModel = neighbors[0]["exp"]
+                        break
+        
+        # logging.info(f"experimentalValueSet={modelResults.experimentalValueSet}")        
+        # logging.info(f"experimentalValueUnitsModel={ modelResults.experimentalValueUnitsModel}")
 
     def setExpPredValuesForADAnalogs(self, model, analogs):
         self._ensure_model_runtime_cache(model)
@@ -3057,64 +3427,71 @@ class ModelPredictor:
         for index, analog in enumerate(analogs):  # these are just the qsarSmiles
             analog["distance"] = distances[index] 
 
-    def fixMissingNeighborDsstoxRecord(self, datasetName, qsarSmiles):
-        cache_key = (datasetName, qsarSmiles)
-
-        with _MISSING_NEIGHBOR_DSS_TOX_LOCK:
-            cached_record = _MISSING_NEIGHBOR_DSS_TOX_CACHE.get(cache_key)
-        if cached_record is not None:
-            return dict(cached_record)
-
-        row_as_dict = {"canonicalSmiles": qsarSmiles}
-        mi = ModelInitializer()
-
-        if not model_cache.postgres_fallback_enabled():
-            row_as_dict["name"] = qsarSmiles
-            with _MISSING_NEIGHBOR_DSS_TOX_LOCK:
-                _MISSING_NEIGHBOR_DSS_TOX_CACHE[cache_key] = dict(row_as_dict)
-            return dict(row_as_dict)
-
-        try:
-            session = getSession()
-
-            dtxcid = mi.getQsarDtxcid(qsarSmiles, datasetName, session)
-
-            if dtxcid:
-                row_as_dict["cid"] = dtxcid
-
-                if dtxcid in dict_missing_dsstox_records:
-                    rec = dict_missing_dsstox_records[dtxcid]
-                    row_as_dict["sid"] = rec["sid"]
-                    row_as_dict["name"] = rec["name"]
-                    row_as_dict["smiles"] = rec["smiles"]
-                    row_as_dict["casrn"] = rec["casrn"]
-                else:
-                    row_as_dict["name"] = dtxcid
-            else:
-                row_as_dict["name"] = qsarSmiles
-
-            session.close()
-        except Exception as e:
-            print(e)
-
-        with _MISSING_NEIGHBOR_DSS_TOX_LOCK:
-            _MISSING_NEIGHBOR_DSS_TOX_CACHE[cache_key] = dict(row_as_dict)
-
-        return dict(row_as_dict)
+    # def fixMissingNeighborDsstoxRecord(self, datasetName, qsarSmiles):
+    #     cache_key = (datasetName, qsarSmiles)
+    #
+    #     with _MISSING_NEIGHBOR_DSS_TOX_LOCK:
+    #         cached_record = _MISSING_NEIGHBOR_DSS_TOX_CACHE.get(cache_key)
+    #     if cached_record is not None:
+    #         return dict(cached_record)
+    #
+    #     row_as_dict = {"canonicalSmiles": qsarSmiles}
+    #     mi = ModelInitializer()
+    #
+    #     if not model_cache.postgres_fallback_enabled():
+    #         row_as_dict["name"] = qsarSmiles
+    #         with _MISSING_NEIGHBOR_DSS_TOX_LOCK:
+    #             _MISSING_NEIGHBOR_DSS_TOX_CACHE[cache_key] = dict(row_as_dict)
+    #         return dict(row_as_dict)
+    #
+    #     try:
+    #         session = getSession()
+    #
+    #         dtxcid = mi.getQsarDtxcid(qsarSmiles, datasetName, session)
+    #
+    #         if dtxcid:
+    #             row_as_dict["cid"] = dtxcid
+    #
+    #             # TMM: already fixed the ones we could using RESOLVER_API
+    #
+    #             # if dtxcid in dict_missing_dsstox_records:
+    #             #     rec = dict_missing_dsstox_records[dtxcid]
+    #             #     row_as_dict["sid"] = rec["sid"]
+    #             #     row_as_dict["name"] = rec["name"]
+    #             #     row_as_dict["smiles"] = rec["smiles"]
+    #             #     row_as_dict["casrn"] = rec["casrn"]
+    #             # else:
+    #             #     row_as_dict["name"] = dtxcid
+    #
+    #             row_as_dict["name"] = dtxcid
+    #
+    #         else:
+    #             row_as_dict["name"] = qsarSmiles
+    #
+    #         session.close()
+    #     except Exception as e:
+    #         print(e)
+    #
+    #     with _MISSING_NEIGHBOR_DSS_TOX_LOCK:
+    #         _MISSING_NEIGHBOR_DSS_TOX_CACHE[cache_key] = dict(row_as_dict)
+    #
+    #     return dict(row_as_dict)
 
     def setExpPredValuesForNeighbors(self, model:Model, pred_lookup, neighbors, dsstox_lookup):
 
         neighbors2 = []
-
+                
         for neighbor in neighbors:  # these are just the qsarSmiles
 
             dsstox_row = dsstox_lookup.get(neighbor) if dsstox_lookup else None
             if dsstox_row is not None:
                 row_as_dict = dict(dsstox_row)
             else:
-                logging.debug("Finding missing dsstox info for " + neighbor)  # only happens for 8 dtxcids
-                row_as_dict = self.fixMissingNeighborDsstoxRecord(model.datasetName, neighbor)
-                logging.debug(row_as_dict)
+                # logging.debug("Finding missing dsstox info for " + neighbor)  # only happens for 8 dtxcids
+                # row_as_dict = self.fixMissingNeighborDsstoxRecord(model.datasetName, neighbor)
+                # logging.debug(row_as_dict)
+                print("Missing dsstox info for " + neighbor)  # only happens for 8 dtxcids
+                row_as_dict={}
 
             prediction_row = pred_lookup.get(neighbor) if pred_lookup else None
             if prediction_row is not None:
@@ -3129,25 +3506,69 @@ class ModelPredictor:
         enriched_neighbors = self.setExpPredValuesForNeighbors(model, pred_lookup, neighbors, dsstox_lookup)
         self.addDistances(enriched_neighbors, distances)
 
-        mae_value = None
-        try:
-            df_neighbors = pd.DataFrame(enriched_neighbors)
-            if set_name == "Training":
-                stats_result = stats.calculate_continuous_statistics(df_neighbors, 0, pc.TAG_TRAINING)
-                mae_value = stats_result.get(pc.MAE + pc.TAG_TRAINING)
-            else:
-                stats_result = stats.calculate_continuous_statistics(df_neighbors, 0, pc.TAG_TEST)
-                mae_value = stats_result.get(pc.MAE + pc.TAG_TEST)
-        except Exception:
+        df_neighbors = pd.DataFrame(enriched_neighbors)
+                
+        if set_name == "Training":
+            tag = pc.TAG_TRAINING
+        else:
+            tag = pc.TAG_TEST
+        
+        
+        
+        if model.is_binary and getattr(model, "num_categories", None):
+            # Multiclass-as-binary path (e.g., 3 classes)
+            if model.num_categories == 3:
+                stats_test = stats.calculate_ternary_statistics_sklearn(df_neighbors, tag)
+        
+                BA = stats_test[pc.BALANCED_ACCURACY + tag]
+                REC0 = stats_test[pc.RECALL_CLASS_0 + tag]
+                REC1 = stats_test[pc.RECALL_CLASS_1 + tag]
+                REC2 = stats_test[pc.RECALL_CLASS_2 + tag]
+        
+                return {
+                    "set": set_name,
+                    "neighbors": enriched_neighbors,
+                    "BA": BA,
+                    "RECALL_CLASS_0": REC0,
+                    "RECALL_CLASS_1": REC1,
+                    "RECALL_CLASS_2": REC2,
+                    "unitNeighbor": units_model,
+                    "title": title
+                }
+        
+        
+        if model.is_binary:
+            binary_cutoff = 0.5
+            stats_test = stats.calculate_binary_statistics_sklearn(df_neighbors, binary_cutoff, tag)
+            BA = stats_test[pc.BALANCED_ACCURACY + tag]
+            SN = stats_test[pc.SENSITIVITY + tag]
+            SP = stats_test[pc.SPECIFICITY + tag]
+
+            return {"set": set_name, 
+                    "neighbors":enriched_neighbors, 
+                    "BA":BA, 
+                    "SN":SN, 
+                    "SP":SP, 
+                    "unitNeighbor":units_model,
+                    "title": title}
+
+        else:
             mae_value = None
 
-        return {
-            "set": set_name,
-            "neighbors": enriched_neighbors,
-            "MAE": mae_value,
-            "unitNeighbor": units_model,
-            "title": title,
-        }
+            try:
+                stats_result = stats.calculate_continuous_statistics(df_neighbors, 0, tag)
+                mae_value = stats_result.get(pc.MAE + tag)
+            
+            except Exception:
+                mae_value = None
+        
+            return {
+                "set": set_name,
+                "neighbors": enriched_neighbors,
+                "MAE": mae_value,
+                "unitNeighbor": units_model,
+                "title": title,
+            }
 
     def addNeighborsFromSets_batch(self, model, df_test_chemicals, units_model):
         self._ensure_model_runtime_cache(model)
@@ -3329,6 +3750,10 @@ class ModelPredictor:
 
     @timer
     def standardizeStructure(self, stdizer_api, smiles, model: Model):
+                
+        if model.omitSalts and "." in smiles:
+            return f"{smiles}: model can't run mixtures", 400
+
         useFullStandardize = False
         try:
             chemicals, code = QsarSmilesAPI.call_qsar_ready_standardize_post(stdizer_api=stdizer_api, smiles=smiles, full=useFullStandardize,
@@ -3341,21 +3766,23 @@ class ModelPredictor:
         if code >= 400:
             return chemicals, code
                 
+        # logging.info(f"len(chemicals){len(chemicals)}")
+                
         if len(chemicals) == 0:
             # logging.debug('Standardization failed')
             return f"{smiles} failed standardization" if smiles else 'No Structure', 400
 
-        if len(chemicals) > 1 and model.omitSalts:
-            # print('qsar smiles indicates mixture')
-            return f"{smiles}: model can't run mixtures", 400
-
-        chemical = chemicals[0]
-        qsarSmiles = chemical["canonicalSmiles"]
-        if not qsarSmiles:
-            logging.warning("Standardization returned empty canonicalSmiles for %s", smiles)
-            return f"{smiles} failed standardization", 400
-        logging.debug(f"qsarSmiles: {qsarSmiles}")
-        return chemical, 200
+        elif len(chemicals) > 1: # even if omitSalts = False it still shouldnt make prediction because the qsar ready smiles isnt a single component
+            # e.g. CccCCCCO.COCOCOCOC can't run model predictions but Cl.CCC(=O)OC1(CCN(CC#CC2=CC=CC=C2)CC1)C1=CC=CC=C1 will give single component
+            return f"{smiles}: chemical cannot be standardized to a single component", 400
+        else:
+            chemical = chemicals[0]
+            qsarSmiles = chemical["canonicalSmiles"]
+            if not qsarSmiles:
+                logging.warning("Standardization returned empty canonicalSmiles for %s", smiles)
+                return f"{smiles} failed standardization", 400
+            logging.debug(f"qsarSmiles: {qsarSmiles}")
+            return chemical, 200
         
     def standardizeStructure2(self, stdizer_api, smiles, qsarReadyRuleSet, omitSalts):
         useFullStandardize = False
@@ -3388,7 +3815,7 @@ class ModelPredictor:
         logging.debug(f"qsarSmiles: {qsarSmiles}")
         return chemical, 200
 
-    def predictSetFromDB_SmilesFromExcel(self, model_id, excel_file_path, sheetName):
+    def predictSetFromDB_SmilesFromExcel(self, model_id, excel_file_path, sheetName,smiles_column='Smiles'):
         """
         Runs whole workflow: standardize, descriptors, prediction, applicability domain using smiles in an excel file
         Stores results in tsv file in same folder as excel file
@@ -3407,7 +3834,7 @@ class ModelPredictor:
         model = mi.init_model(model_id)
 
         df = pd.read_excel(excel_file_path, sheet_name=sheetName)
-        smiles_list = df['Smiles'].tolist()  # Extract the 'Smiles' column into a list
+        smiles_list = df[smiles_column].tolist()  # Extract the 'Smiles' column into a list
 
         directory = os.path.dirname(excel_file_path)
 
@@ -3450,6 +3877,7 @@ class ModelPredictor:
                 file.flush()
 
         return "OK", 200
+    
 
     @timer
     def determineApplicabilityDomain(self, model: Model, applicabilityDomainName, df_prediction):

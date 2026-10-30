@@ -1,5 +1,5 @@
 """
-Uvicorn webservice to build QSAR models with a variety of modeling strategies (RF, SVM, DNN, XGB...more to come?)
+Uvicorn webservice to generate predictions from QSAR models using various modeling strategies (RF, SVM, DNN, XGB...more to come?)
 Run with Python 3.12
 @author: TMARTI02 (Todd Martin) - RF, base webservice code, predictions for new chemicals and reports
 @author: GSincl01 (Gabriel Sinclair), XGB, refactored webservice code
@@ -29,7 +29,7 @@ from util.model_result_units import LOG_KOC_MODEL_IDS
 from util.helpers import (
     collect_model_details_for_metadata,
     make_predictdb_post_response,
-    make_predictdb_response,
+    make_predictdb_response, make_experimental_db_response,
 )
 
 
@@ -200,6 +200,13 @@ def predictDB(model_id, smiles=None, identifier=None, report_format='json'):
         identifier=identifier,
         report_format=report_format
     )
+
+
+def experimentalDB(identifier, report_format='json'):
+    """Gets experimental data from res_qsar postgres db"""
+    return make_experimental_db_response(identifier, report_format) 
+    
+
 
 
 if __name__ == '__main__':

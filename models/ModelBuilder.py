@@ -16,17 +16,19 @@ import pandas as pd
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
-from models import df_utilities as DFU, df_utilities
+from models import df_utilities as DFU
 from sklearn.neighbors import KNeighborsRegressor, KNeighborsClassifier
 from sklearn.ensemble import RandomForestRegressor, RandomForestClassifier
 
 from utils import to_json_safe
 
 from sklearn.svm import SVC, SVR
-from sklearn.linear_model import LogisticRegression, LinearRegression, Lasso
+from sklearn.linear_model import LogisticRegression, LinearRegression, Lasso, HuberRegressor, RANSACRegressor, TheilSenRegressor
 from xgboost import XGBRegressor, XGBClassifier
 
-from sklearn.model_selection import GridSearchCV, KFold, cross_val_score
+from sklearn.model_selection import GridSearchCV, KFold, StratifiedKFold, cross_val_score
+
+
 from sklearn.metrics import balanced_accuracy_score
 
 import numpy as np
@@ -75,7 +77,7 @@ def _is_pipeline_or_pmml_model(model_obj):
         or 'PMML' in type(model_obj).__name__
     )
 
-def model_registry_model_obj(regressor_name, is_categorical):
+def model_registry_model_obj(regressor_name, is_categorical, num_categories=2):
     '''
     model registry for getting model_obj (not pipeline)
     :param regressor_name:
@@ -100,10 +102,20 @@ def model_registry_model_obj(regressor_name, is_categorical):
         else:
             return SVR()
     elif regressor_name == 'xgb':
+        
         if is_categorical:
+            
+            if num_categories > 2:
+                return XGBClassifier(
+                objective="multi:softprob",
+                num_class=3,
+                eval_metric="mlogloss"
+            )
+            else:
+                        
             # return XGBClassifier()
             # return XGBClassifier(use_label_encoder=False, eval_metric='logloss')
-            return XGBClassifier(eval_metric='logloss',random_state=SEED)
+                return XGBClassifier(eval_metric='logloss',random_state=SEED)
             # return XGBClassifier(use_label_encoder=False, eval_metric='auc')
         else:
             return XGBRegressor(importance_type=importance_type, random_state=SEED)
@@ -118,18 +130,40 @@ def model_registry_model_obj(regressor_name, is_categorical):
         else:
             return LGBMRegressor(eval_metric='rmse',random_state=SEED,)
     
-    elif regressor_name == 'reg' or regressor_name == 'gcm':
-        # return LinearRegression()
+    elif regressor_name == 'gcm' or regressor_name == 'reg':
+
+        #liblinear allows generation of standard deviations of parameters
+        # l2 is default, Prefer dual=False when n_samples > n_features
+        
         if is_categorical:
-            # return LogisticRegression(penalty='none')
-            return LogisticRegression(max_iter=1000)
+            solver = 'lbfgs' if num_categories is not None and num_categories > 2 else 'liblinear'
+            return LogisticRegression(solver=solver, max_iter=1000, dual=False)
         else:
             return LinearRegression()
+    
     elif regressor_name == 'las':
         if is_categorical:
             return Lasso()
         else:
             return Lasso()
+
+    elif regressor_name == "huber":
+        if is_categorical:
+            return LogisticRegression(solver="liblinear", max_iter=1000, dual=False)
+        else:
+            return HuberRegressor()
+    
+    elif regressor_name == "ransac":
+        if is_categorical:
+            return LogisticRegression(solver="liblinear", max_iter=1000, dual=False)
+        else:
+            return RANSACRegressor()
+    
+    elif regressor_name == "theil_sen":
+        if is_categorical:
+            return LogisticRegression(solve="liblinear", max_iter=1000, dual=False)
+        else:
+            return TheilSenRegressor()
 
     else:
         raise KeyError(
@@ -168,6 +202,7 @@ class Model:
         self.embedding = None
         # self.coeff = None
         self.is_binary = None
+        self.num_categories = None
         self.training_stats = {}
         self.seed = SEED
 
@@ -212,12 +247,20 @@ class Model:
         self.df_dsstoxRecords = None
         self.df_training = df_training
         self.df_prediction = None
+        self.logp_columns = None
         
         self.num_training = None
         self.num_prediction = None
                 
-        self.df_preds_test = None # external predictions for test set
-        self.df_preds_training_cv = None #cross validation predictions for training set
+        self.df_preds_test = None  # external predictions for test set
+        self.df_preds_training_cv = None  # cross validation predictions for training set
+
+        self.external_dataset_name = None
+        self.external_dataset_description = None
+        self.num_external = None
+        self.df_dsstoxRecords_external = None  # dsstoxRecords for external set
+        self.df_external = None
+        self.df_preds_external = None  # external predictions for external set
         
         self.detailsFile = None
 
@@ -269,164 +312,406 @@ class Model:
         }
 
 
-    def getOriginalRegressionCoefficients(self):
-
-        # print('enter getOriginalRegressionCoefficients')
-
-        model_obj = self.get_model()
-        reg = model_obj.steps[1][1]
-        scale = model_obj.steps[0][1]
-        
-        # Get the scaled coefficients and intercept
-        beta_scaled = reg.coef_
-        intercept_scaled = reg.intercept_
-
-        # Get the means and standard deviations used by the StandardScaler
-        means = scale.mean_
-        stds = scale.scale_
-
-        # Transform the coefficients to the unscaled version
-        beta_unscaled = beta_scaled / stds
-
-        # Transform the intercept to the unscaled version
-        intercept_unscaled = intercept_scaled - np.sum((means * beta_scaled) / stds)
-
-        # Report the unscaled coefficients and intercept
-        # print("Intercept (unscaled):", intercept_unscaled)
-        # print("Coefficients (unscaled):", beta_unscaled)
-        # print(self.embedding)
-
-        # from collections import OrderedDict
-        # coefficients_dict = OrderedDict()
-        #
-        # # Create a dictionary for the coefficients, starting with the intercept
-        # coefficients_dict['Intercept'] = intercept_unscaled
-        #
-        # # Add the coefficients in the order of embedding
-        # coefficients_dict.update(dict(zip(self.embedding, beta_unscaled)))
-        #
-        # # print(coefficients_dict)
-        # # return coefficients_dict
-        # return json.dumps(coefficients_dict,indent=4)
+    # def getOriginalRegressionCoefficients(self):
+    #
+    #     # print('enter getOriginalRegressionCoefficients')
+    #
+    #     model_obj = self.get_model()
+    #     reg = model_obj.steps[1][1]
+    #     scale = model_obj.steps[0][1]
+    #
+    #     # Get the scaled coefficients and intercept
+    #     beta_scaled = reg.coef_
+    #     intercept_scaled = reg.intercept_
+    #
+    #     # Get the means and standard deviations used by the StandardScaler
+    #     means = scale.mean_
+    #     stds = scale.scale_
+    #
+    #     # Transform the coefficients to the unscaled version
+    #     beta_unscaled = beta_scaled / stds
+    #
+    #     # Transform the intercept to the unscaled version
+    #     intercept_unscaled = intercept_scaled - np.sum((means * beta_scaled) / stds)
+    #
+    #     # Report the unscaled coefficients and intercept
+    #     # print("Intercept (unscaled):", intercept_unscaled)
+    #     # print("Coefficients (unscaled):", beta_unscaled)
+    #     # print(self.embedding)
+    #
+    #     # from collections import OrderedDict
+    #     # coefficients_dict = OrderedDict()
+    #     #
+    #     # # Create a dictionary for the coefficients, starting with the intercept
+    #     # coefficients_dict['Intercept'] = intercept_unscaled
+    #     #
+    #     # # Add the coefficients in the order of embedding
+    #     # coefficients_dict.update(dict(zip(self.embedding, beta_unscaled)))
+    #     #
+    #     # # print(coefficients_dict)
+    #     # # return coefficients_dict
+    #     # return json.dumps(coefficients_dict,indent=4)
+    #
+    #     coefficients = []
+    #     coefficients.append({"name": "Intercept", "coefficient": float(intercept_unscaled)})
+    #     for name, coef in zip(self.embedding, beta_unscaled):
+    #         coefficients.append({"name": name, "coefficient": float(coef)})
+    #
+    #     return json.dumps(coefficients,indent=4)
     
-        coefficients = []
-        coefficients.append({"name": "Intercept", "coefficient": float(intercept_unscaled)})
-        for name, coef in zip(self.embedding, beta_unscaled):
-            coefficients.append({"name": name, "coefficient": float(coef)})
-    
-        return json.dumps(coefficients,indent=4)
-    
 
+
+    # def getOriginalRegressionCoefficients2(self, X, y):
+    #     """
+    #     Return a list of dicts: [{'name': <str>, 'coefficient': <float>, 'std_error': <float>}]
+    #     for the unscaled coefficients and intercept.
+    #
+    #     Assumptions:
+    #     - reg is an OLS-like estimator (e.g., LinearRegression) with fit_intercept=True.
+    #     - X is the training DataFrame used to fit the model, with columns matching self.embedding.
+    #     - y is the training target (Series or 1D array).
+    #
+    #     Notes:
+    #     - For multi-output regression, this computes SEs for the first target only.
+    #     - If any feature has std == 0 (constant feature), SEs for that coefficient are set to NaN.
+    #     """
+    #     model_obj = self.get_model()
+    #     reg = model_obj.steps[1][1]    # e.g., LinearRegression
+    #     scale = model_obj.steps[0][1]  # StandardScaler
+    #
+    #     # Arrange X columns in the same order as self.embedding (features used by the model)
+    #     X_feats = X[self.embedding].to_numpy(dtype=float)
+    #
+    #     # Use the scaler from the pipeline to transform X
+    #     X_scaled = scale.transform(X_feats)
+    #
+    #     # Ensure y is 1D np.array
+    #     y = np.asarray(y).ravel()
+    #     n, p = X_scaled.shape
+    #
+    #     # Extract scaled coefficients/intercept (handle multi-output)
+    #     beta_scaled = np.asarray(reg.coef_)
+    #     intercept_scaled = np.asarray(reg.intercept_)
+    #
+    #     if beta_scaled.ndim == 2:
+    #         beta_scaled = beta_scaled[0]
+    #     if intercept_scaled.ndim > 0:
+    #         intercept_scaled = intercept_scaled[0]
+    #
+    #     # Scaler params
+    #     means = np.asarray(scale.mean_, dtype=float)
+    #     stds  = np.asarray(scale.scale_, dtype=float)
+    #
+    #     # Compute unscaled coefficients
+    #     with np.errstate(divide='ignore', invalid='ignore'):
+    #         beta_unscaled = np.divide(beta_scaled, stds, where=stds != 0)
+    #     intercept_unscaled = intercept_scaled - np.sum((means * beta_scaled) / stds)
+    #
+    #     # OLS residuals and sigma^2
+    #     y_hat = reg.predict(X_scaled)
+    #     residuals = y - y_hat
+    #     # Degrees of freedom: n - (p + 1) when intercept is included
+    #     df_resid = n - (p + 1)
+    #     if df_resid <= 0:
+    #         raise ValueError("Not enough degrees of freedom to estimate standard errors.")
+    #     RSS = np.sum(residuals**2)
+    #     sigma2 = RSS / df_resid
+    #
+    #     # Build design matrix consistent with fit_intercept=True (assumed)
+    #     Z = np.column_stack([np.ones(n, dtype=float), X_scaled])  # shape: (n, p+1)
+    #
+    #     # Covariance of scaled parameters: sigma^2 * (Z^T Z)^(-1)
+    #     XtX = Z.T @ Z
+    #     XtX_inv = np.linalg.pinv(XtX)  # robust to singularity
+    #     cov_scaled = sigma2 * XtX_inv   # shape: (p+1, p+1)
+    #
+    #     # Transform covariance to unscaled parameters using linear transform:
+    #     # theta_unscaled = T @ theta_scaled
+    #     # where theta = [intercept, beta_1, ..., beta_p]
+    #     T = np.zeros((p + 1, p + 1), dtype=float)
+    #     T[0, 0] = 1.0
+    #     # Intercept row depends on scaled intercept and scaled betas
+    #     with np.errstate(divide='ignore', invalid='ignore'):
+    #         ratios = np.divide(means, stds, where=stds != 0)  # mean_j / std_j
+    #     T[0, 1:] = -ratios
+    #     # Coefficient rows: beta_unscaled_j = beta_scaled_j / std_j
+    #     with np.errstate(divide='ignore', invalid='ignore'):
+    #         inv_stds = np.divide(1.0, stds, where=stds != 0)
+    #     np.fill_diagonal(T[1:, 1:], inv_stds)
+    #
+    #     cov_unscaled = T @ cov_scaled @ T.T
+    #     se_unscaled = np.sqrt(np.diag(cov_unscaled))
+    #
+    #     # Build coefficients: list of dicts with name, coefficient, std_error
+    #     coefficients = []
+    #     coefficients.append({
+    #         "name": "Intercept",
+    #         "coefficient": float(intercept_unscaled),
+    #         "std_error": float(se_unscaled[0]),
+    #     })
+    #     for i, (name, coef) in enumerate(zip(self.embedding, beta_unscaled), start=1):
+    #         # If std was zero (constant feature), set SE to NaN
+    #         se = se_unscaled[i] if np.isfinite(inv_stds[i-1]) else np.nan
+    #         coefficients.append({
+    #             "name": name,
+    #             "coefficient": float(coef),
+    #             "std_error": float(se) if np.isfinite(se) else np.nan,
+    #         })
+    #
+    #     return json.dumps(coefficients,indent=4)
+    
 
     def getOriginalRegressionCoefficients2(self, X, y):
         """
-        Return a list of dicts: [{'name': <str>, 'coefficient': <float>, 'std_error': <float>}]
-        for the unscaled coefficients and intercept.
+        Return a JSON list of dicts:
+          [{'name': <str>, 'coefficient': <float>, 'std_error': <float>}]
+        for coefficients and intercept, in original units when possible.
+
+        Supports:
+        - LinearRegression (OLS) in a Pipeline.
+        - LogisticRegression (binary) in a Pipeline.
+          - For L2 (default) or no penalty: SEs via observed information.
+          - For L1/elastic-net or multinomial: SEs are NaN.
+
+        Implementation details:
+        - Builds the information matrix in the estimator’s input space using pipeline[:-1].transform(X),
+          which ensures alignment with reg.coef_.
+        - Handles dense and sparse matrices safely.
+        - If the step immediately before the estimator is a simple StandardScaler, results are transformed
+          back to original feature units; otherwise coefficients/SEs are reported in the estimator space.
+
+        :param X:
+        :param y:
         
-        Assumptions:
-        - reg is an OLS-like estimator (e.g., LinearRegression) with fit_intercept=True.
-        - X is the training DataFrame used to fit the model, with columns matching self.embedding.
-        - y is the training target (Series or 1D array).
-        
-        Notes:
-        - For multi-output regression, this computes SEs for the first target only.
-        - If any feature has std == 0 (constant feature), SEs for that coefficient are set to NaN.
         """
-        model_obj = self.get_model()
-        reg = model_obj.steps[1][1]    # e.g., LinearRegression
-        scale = model_obj.steps[0][1]  # StandardScaler
-        
-        # Arrange X columns in the same order as self.embedding (features used by the model)
-        X_feats = X[self.embedding].to_numpy(dtype=float)
-        
-        # Use the scaler from the pipeline to transform X
-        X_scaled = scale.transform(X_feats)
-        
-        # Ensure y is 1D np.array
+        from scipy import sparse as sp
+
+        pipe = self.get_model()
+        if not hasattr(pipe, "steps") or len(pipe.steps) == 0:
+            raise ValueError("Expected a sklearn Pipeline in self.get_model().")
+
+        reg = pipe.steps[-1][1]
+        if hasattr(reg, "estimator_"):
+            reg = reg.estimator_
+
+        # Transform X through all preprocessing steps before the estimator
+        if len(pipe.steps) > 1:
+            preproc = pipe[:-1]
+            X_in = preproc.transform(X[self.embedding])
+        else:
+            preproc = None
+            X_in = X[self.embedding].to_numpy(dtype=float)
+
+        # y as 1D array
         y = np.asarray(y).ravel()
-        n, p = X_scaled.shape
-    
-        # Extract scaled coefficients/intercept (handle multi-output)
-        beta_scaled = np.asarray(reg.coef_)
-        intercept_scaled = np.asarray(reg.intercept_)
-        
+
+        # Convert to appropriate types and get shape
+        is_sparse = sp.issparse(X_in)
+        if is_sparse:
+            X_mat = X_in.tocsr()
+            n, p = X_mat.shape
+        else:
+            X_mat = np.asarray(X_in, dtype=float)
+            n, p = X_mat.shape
+
+        # Build design matrix Z = [1, X_mat] in estimator's space
+        if is_sparse:
+            ones_col = sp.csr_matrix(np.ones((n, 1), dtype=float))
+            Z = sp.hstack([ones_col, X_mat], format="csr")  # shape (n, p+1)
+        else:
+            Z = np.column_stack([np.ones(n, dtype=float), X_mat])  # shape (n, p+1)
+
+        # Extract coefficients in estimator's space
+        beta_scaled = np.asarray(getattr(reg, "coef_", []))
+        intercept_scaled = np.asarray(getattr(reg, "intercept_", 0.0))
         if beta_scaled.ndim == 2:
             beta_scaled = beta_scaled[0]
-        if intercept_scaled.ndim > 0:
-            intercept_scaled = intercept_scaled[0]
-    
-        # Scaler params
-        means = np.asarray(scale.mean_, dtype=float)
-        stds  = np.asarray(scale.scale_, dtype=float)
-    
-        # Compute unscaled coefficients
-        with np.errstate(divide='ignore', invalid='ignore'):
-            beta_unscaled = np.divide(beta_scaled, stds, where=stds != 0)
-        intercept_unscaled = intercept_scaled - np.sum((means * beta_scaled) / stds)
-    
-        # OLS residuals and sigma^2
-        y_hat = reg.predict(X_scaled)
-        residuals = y - y_hat
-        # Degrees of freedom: n - (p + 1) when intercept is included
-        df_resid = n - (p + 1)
-        if df_resid <= 0:
-            raise ValueError("Not enough degrees of freedom to estimate standard errors.")
-        RSS = np.sum(residuals**2)
-        sigma2 = RSS / df_resid
-    
-        # Build design matrix consistent with fit_intercept=True (assumed)
-        Z = np.column_stack([np.ones(n, dtype=float), X_scaled])  # shape: (n, p+1)
-    
-        # Covariance of scaled parameters: sigma^2 * (Z^T Z)^(-1)
-        XtX = Z.T @ Z
-        XtX_inv = np.linalg.pinv(XtX)  # robust to singularity
-        cov_scaled = sigma2 * XtX_inv   # shape: (p+1, p+1)
-    
-        # Transform covariance to unscaled parameters using linear transform:
-        # theta_unscaled = T @ theta_scaled
-        # where theta = [intercept, beta_1, ..., beta_p]
-        T = np.zeros((p + 1, p + 1), dtype=float)
-        T[0, 0] = 1.0
-        # Intercept row depends on scaled intercept and scaled betas
-        with np.errstate(divide='ignore', invalid='ignore'):
-            ratios = np.divide(means, stds, where=stds != 0)  # mean_j / std_j
-        T[0, 1:] = -ratios
-        # Coefficient rows: beta_unscaled_j = beta_scaled_j / std_j
-        with np.errstate(divide='ignore', invalid='ignore'):
-            inv_stds = np.divide(1.0, stds, where=stds != 0)
-        np.fill_diagonal(T[1:, 1:], inv_stds)
-    
-        cov_unscaled = T @ cov_scaled @ T.T
-        se_unscaled = np.sqrt(np.diag(cov_unscaled))
-    
-        # Build coefficients: list of dicts with name, coefficient, std_error
+        else:
+            beta_scaled = np.asarray(beta_scaled, dtype=float).ravel()
+        intercept_scaled = float(np.ravel(intercept_scaled)[0] if np.ndim(intercept_scaled) > 0 else intercept_scaled)
+
+        # Decide linear vs logistic
+        is_logistic = hasattr(reg, "predict_proba") and hasattr(reg, "classes_")
+
+        cov_scaled = None
+        if is_logistic:
+            classes_ = getattr(reg, "classes_", None)
+            if classes_ is None or len(classes_) != 2:
+                cov_scaled = None  # multinomial not handled here
+            else:
+                # Probabilities in estimator’s input space
+                proba = reg.predict_proba(X_mat)
+                if not np.isfinite(proba).all():
+                    cov_scaled = None
+                else:
+                    p_hat = proba[:, 1]
+
+                    # Class weights (handles class_weight='balanced' or dict)
+                    weights = np.ones(n, dtype=float)
+                    cw_param = getattr(reg, "class_weight", None)
+                    if cw_param is not None:
+                        if cw_param == "balanced":
+                            classes = np.unique(y)
+                            n_classes = len(classes)
+                            counts = {c: np.sum(y == c) for c in classes}
+                            w_map = {c: (n / (n_classes * counts[c])) for c in classes}
+                        elif isinstance(cw_param, dict):
+                            w_map = cw_param
+                        else:
+                            w_map = None
+                        if w_map is not None:
+                            weights = np.array([w_map.get(yi, 1.0) for yi in y], dtype=float)
+
+                    # Observed information H = Z' W Z (+ penalty for L2)
+                    w = weights * p_hat * (1.0 - p_hat)
+                    w = np.maximum(w, 0.0)
+                    if is_sparse:
+                        Z_w = Z.multiply(np.sqrt(w)[:, None])  # sparse row scaling
+                        H = (Z_w.T @ Z_w).toarray()
+                    else:
+                        Z_w = Z * np.sqrt(w)[:, None]
+                        H = Z_w.T @ Z_w
+
+                    # Regularization detection (new/old API)
+                    def _reg_type_and_lambda(reg_):
+                        # Returns ("l2" | "l1" | "elasticnet" | "none", lam)
+                        # lam = 1/C for L2; 0 if none/unsupported; intercept not penalized elsewhere.
+                        C = float(getattr(reg_, "C", 1.0))
+                        if np.isinf(C):
+                            return "none", 0.0
+                        l1r = getattr(reg_, "l1_ratio", None)
+                        if l1r is not None:
+                            if l1r == 0:
+                                return "l2", (1.0 / C if C > 0 else np.inf)
+                            if l1r == 1:
+                                return "l1", 0.0
+                            return "elasticnet", 0.0
+                        pen = getattr(reg_, "penalty", None)
+                        if pen in ("none",):
+                            return "none", 0.0
+                        if pen in ("l1", "elasticnet"):
+                            return pen, 0.0
+                        # Treat missing/None as L2 (scikit-learn default)
+                        return "l2", (1.0 / C if C > 0 else np.inf)
+
+                    reg_type, lam = _reg_type_and_lambda(reg)
+
+                    # Add L2 penalty if applicable (intercept unpenalized)
+                    if reg_type == "l2" and np.isfinite(lam) and lam > 0:
+                        P = np.zeros_like(H)
+                        P[1:, 1:] = lam * np.eye(p)
+                        H = H + P
+                    elif reg_type in ("l1", "elasticnet"):
+                        H = None  # not supported for SEs
+
+                    if H is not None and np.all(np.isfinite(H)):
+                        # Add tiny jitter for numerical stability before inversion
+                        jitter = 1e-12
+                        H_j = H + jitter * np.eye(p + 1)
+                        cov_scaled = np.linalg.pinv(H_j)
+                    else:
+                        cov_scaled = None
+        else:
+            # OLS-like linear regression in estimator's space
+            y_hat = reg.predict(X_mat)
+            residuals = y - y_hat
+            df_resid = n - (p + 1)
+            if df_resid <= 0:
+                raise ValueError("Not enough degrees of freedom to estimate standard errors.")
+            RSS = float(np.sum(residuals ** 2))
+            sigma2 = RSS / df_resid
+            if is_sparse:
+                XtX = (Z.T @ Z).toarray()
+            else:
+                XtX = Z.T @ Z
+            XtX_inv = np.linalg.pinv(XtX)
+            cov_scaled = sigma2 * XtX_inv
+
+        # SEs in estimator's space
+        if cov_scaled is None or not np.isfinite(cov_scaled).all():
+            se_scaled = np.full(p + 1, np.nan, dtype=float)
+        else:
+            diag_cov = np.diag(cov_scaled)
+            diag_cov = np.where(diag_cov >= 0, diag_cov, 0.0)
+            se_scaled = np.sqrt(diag_cov)
+
+        # Default: report in estimator's space
+        intercept_est = intercept_scaled
+        beta_est = beta_scaled.copy()
+        se_est = se_scaled.copy()
+
+        # Try to unscale back to original units if the step just before the estimator is StandardScaler
+        if len(pipe.steps) > 1:
+            prev_step = pipe.steps[-2][1]
+            if hasattr(prev_step, "scale_") and hasattr(prev_step, "transform"):
+                stds = np.asarray(prev_step.scale_, dtype=float)
+                means_attr = getattr(prev_step, "mean_", None)
+                if means_attr is None:
+                    means = np.zeros_like(stds, dtype=float)
+                else:
+                    means = np.asarray(means_attr, dtype=float)
+
+                if stds.shape[0] == p:  # ensure dimension match
+                    # Build linear transform T for [a, b] -> [a*, b*]
+                    mask = (stds != 0.0)
+                    inv_stds = np.zeros_like(stds, dtype=float)
+                    inv_stds[mask] = 1.0 / stds[mask]
+                    ratios = np.zeros_like(stds, dtype=float)
+                    ratios[mask] = means[mask] * inv_stds[mask]
+
+                    T = np.zeros((p + 1, p + 1), dtype=float)
+                    T[0, 0] = 1.0
+                    T[0, 1:] = -ratios
+                    np.fill_diagonal(T[1:, 1:], inv_stds)
+
+                    theta_est = np.concatenate([[intercept_est], beta_est])
+                    theta_orig = T @ theta_est
+                    intercept_orig = theta_orig[0]
+                    beta_orig = theta_orig[1:]
+
+                    if np.isfinite(se_est).all() and cov_scaled is not None and np.isfinite(cov_scaled).all():
+                        cov_orig = T @ cov_scaled @ T.T
+                        d = np.diag(cov_orig)
+                        d = np.where(d >= 0, d, 0.0)
+                        se_orig = np.sqrt(d)
+                    else:
+                        se_orig = np.full(p + 1, np.nan, dtype=float)
+
+                    intercept_est = float(intercept_orig)
+                    beta_est = beta_orig
+                    se_est = se_orig
+
+                    # If feature had zero std, its SE is undefined in original units
+                    for j in range(p):
+                        if stds[j] == 0.0:
+                            se_est[j + 1] = np.nan
+
+        # Assemble output
         coefficients = []
         coefficients.append({
             "name": "Intercept",
-            "coefficient": float(intercept_unscaled),
-            "std_error": float(se_unscaled[0]),
+            "coefficient": float(intercept_est),
+            "std_error": float(se_est[0]) if np.isfinite(se_est[0]) else np.nan,
         })
-        for i, (name, coef) in enumerate(zip(self.embedding, beta_unscaled), start=1):
-            # If std was zero (constant feature), set SE to NaN
-            se = se_unscaled[i] if np.isfinite(inv_stds[i-1]) else np.nan
+        for j, (name, coef) in enumerate(zip(self.embedding, beta_est), start=1):
+            se = se_est[j]
             coefficients.append({
                 "name": name,
                 "coefficient": float(coef),
                 "std_error": float(se) if np.isfinite(se) else np.nan,
             })
-    
-        return json.dumps(coefficients,indent=4)
-        
+
+        return json.dumps(coefficients, indent=4)
 
     def set_model_obj_pmml_for_prediction(self, pmml_file_path, qsar_method):
-        from sklearn_pmml_model.ensemble import PMMLForestClassifier
-        from sklearn_pmml_model.ensemble import PMMLForestRegressor
-        from sklearn_pmml_model.ensemble import PMMLGradientBoostingClassifier
-        from sklearn_pmml_model.ensemble import PMMLGradientBoostingRegressor
-        from sklearn_pmml_model.svm import PMMLSVC
-        from sklearn_pmml_model.svm import PMMLSVR
-        from sklearn_pmml_model.neighbors import PMMLKNeighborsRegressor
-        from sklearn_pmml_model.neighbors import PMMLKNeighborsClassifier
+        from sklearn_pmml_model.ensemble import (
+            PMMLForestClassifier,
+            PMMLForestRegressor,
+            PMMLGradientBoostingClassifier,
+            PMMLGradientBoostingRegressor,
+        )
+        from sklearn_pmml_model.svm import PMMLSVC, PMMLSVR
+        from sklearn_pmml_model.neighbors import PMMLKNeighborsRegressor, PMMLKNeighborsClassifier
 
         # print(type(self.model_obj))
         # print(pmml_file_path)
@@ -509,42 +794,87 @@ class Model:
             parameters[key] = self.hyperparameter_grid[key][0]
         return parameters
 
-    def build_model(self, use_pmml_pipeline, include_standardization_in_pmml, descriptor_names=None):
+
+    def xgb_make_feature_map(self):
+        """
+        Return a renamed copy of df plus a mapping:
+          safe_name -> original_name
+    
+        Only descriptor/feature columns should be renamed; keep ID/Property/etc. unchanged
+        if you want, but for the simplest patch we rename only columns after the first 2.
+        """
+                
+        # mapping = {}
+        cols_to_rename = list(self.df_training.columns[2:])
+        self.feature_rename_map = {}
+        num=1
+        for col in cols_to_rename:
+            self.feature_rename_map[col] = "var"+str(num)
+            num=num+1
+        
+
+    def build_model(self, use_pmml_pipeline, scale_features, descriptor_names=None, cv=None):
+        """
+        builds the model_obj
+        Note: is_binary is set when model is instantiated so dont need to reset here
+        
+        """
+        
         logging.debug('enter build model')
 
 
         t1 = time.time()
         
         self.use_pmml = use_pmml_pipeline
-        self.include_standardization_in_pmml = include_standardization_in_pmml
+        self.scale_features = scale_features
 
         # Call prepare_instances without removing correlated descriptors
 
         if descriptor_names is None:
             
             if self.regressor_name == 'gcm':
-                train_ids, train_labels, train_features, train_column_names, self.is_binary = \
-                    DFU.prepare_instances_with_preselected_descriptors_gcm(self.df_training, "training")
+                train_ids, train_labels, train_features, train_column_names, _ = \
+                    DFU.prepare_instances_with_preselected_descriptors_gcm(
+                        self.df_training,
+                        "training",
+                        logp_columns=self.logp_columns,
+                    )
                 # print(len(train_column_names))
             else:
-                train_ids, train_labels, train_features, train_column_names, self.is_binary = \
+                train_ids, train_labels, train_features, train_column_names, _ = \
                     DFU.prepare_instances(self.df_training, "training", remove_logp=self.remove_log_p_descriptors, remove_corr=True)
                 # Use columns selected by prepare_instances (in case logp descriptors were removed)
+                if train_column_names is None or len(train_column_names) == 0:
+                    train_ids, train_labels, train_features, train_column_names, _ = \
+                        DFU.prepare_instances(self.df_training, "training", remove_logp=self.remove_log_p_descriptors, remove_corr=False)
+                if train_column_names is None or len(train_column_names) == 0:
+                    raise ValueError("No descriptors available for training after filtering. Check your descriptor set and filtering options.")
             self.embedding = train_column_names
+            logging.debug(f"Embedding: {', '.join(train_column_names)}")
             # print(self.embedding)
         else:
             self.embedding = descriptor_names
-            train_ids, train_labels, train_features, train_column_names, self.is_binary = \
+            train_ids, train_labels, train_features, train_column_names, _ = \
                 DFU.prepare_instances_with_preselected_descriptors(self.df_training, "training", self.embedding)
             # print("train_ids", train_ids)
             # Use columns selected by prepare_instances (in case logp descriptors were removed)            
 
-        # print(train_features)
-        if use_pmml_pipeline and include_standardization_in_pmml is False:  # need to handle scaling outside of pipeline
-            ss = StandardScaler()
-            train_features = pd.DataFrame(ss.fit_transform(train_features), columns=train_features.columns)
-            self.training_descriptor_means = ss.mean_.tolist()
-            self.training_descriptor_std_devs = (ss.var_ ** 0.5).tolist()
+        # print(train_features.head(5))
+
+        if self.regressor_name =="xgb":
+            self.xgb_make_feature_map()
+            train_features = train_features.rename(columns=self.feature_rename_map)
+
+        # print(self.feature_rename_map)
+        # print(train_features.shape)
+
+
+        # TODO: see if commenting this line out suppresses feature name warnings and remove/add back if needed
+        # if use_pmml_pipeline and scale_features is False:  # need to handle scaling outside of pipeline
+        #     ss = StandardScaler()
+        #     train_features = pd.DataFrame(ss.fit_transform(train_features), columns=train_features.columns)
+        #     self.training_descriptor_means = ss.mean_.tolist()
+        #     self.training_descriptor_std_devs = (ss.var_ ** 0.5).tolist()
 
         # print(train_features)
 
@@ -567,15 +897,18 @@ class Model:
         if self.has_hyperparameter_grid():
             logging.debug('Hyperparameter grid has multiple sets of parameters, running grid search')
 
-            kfold_splitter = KFold(n_splits=5, shuffle=True, random_state=42)
+            if cv is None:
+                if self.is_binary==True:
+                    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+                else:
+                    cv = KFold(n_splits=5, shuffle=True, random_state=42)      
+                # print('in build model, cv was null now cv=',cv)
 
             optimizer = GridSearchCV(self.model_obj, self.hyperparameter_grid, n_jobs=self.n_jobs,
-                                     scoring=scoring_strategy_defaults(self.is_binary), cv=kfold_splitter)
+                                     scoring=scoring_strategy_defaults(self.is_binary), cv=cv) #TODO instead use PredefinedSplit
             # optimizer = GridSearchCV(self.model_obj, self.hyperparameter_grid, n_jobs=self.n_jobs,
             #                              scoring=scoring_strategy_defaults(self.is_categorical))
-
             optimizer.fit(train_features, train_labels)
-
             self.model_obj.set_params(**optimizer.best_params_)
             self.hyperparameters = optimizer.best_params_
 
@@ -639,6 +972,7 @@ class Model:
             # Use columns selected by prepare_instances (in case logp descriptors were removed)
             self.embedding = train_column_names
 
+        # TODO: see if commenting out fixes the feature scaling warnings and remove/add back in if necessary
         if use_pmml_pipeline:  # do scaling here since not part of pipeline
             ss = StandardScaler()
             train_features = pd.DataFrame(ss.fit_transform(train_features), columns=train_features.columns)
@@ -893,8 +1227,15 @@ class Model:
         def get_numeric_series(values):
             return pd.to_numeric(pd.Series(values), errors='coerce')
 
-        model_input = get_model_input(pred_features)
 
+        # print("pred_features", pred_features)
+        model_input = get_model_input(pred_features)
+        
+        feature_rename_map = getattr(self, "feature_rename_map", None)
+        if feature_rename_map is not None:
+            model_input = model_input.rename(columns=feature_rename_map)
+            
+        # print("model_input", model_input)
         # print('pred_labels',pred_labels)
 
         # print('Enter model.do_predictions')
@@ -920,41 +1261,65 @@ class Model:
         # print(pred_features)
         # print(predictions)
         # print('is_categorical', self.is_binary)
-
-        if self.is_binary:
-
+        
+        # print('in do_predictions, is_binary=',self.is_binary)
+        
+        num_categories = getattr(self, "num_categories", None)
+        if self.is_binary and (num_categories is None or num_categories == 2):
+        
             if _is_pypmml_model(self.model_obj):
-                predictions = self.model_obj.predict(pred_features)
-                predictions = np.array(predictions[predictions.columns[
-                    1]])  # probability of score=1 (continuous value) # TODO this might not work directly with kNN
-                preds = np.rint(predictions)  # convert to integer to allow BA calculation to work
-                # print(preds)
-                label_series = get_numeric_series(pred_labels)
-                if label_series.notna().all():
-                    score = balanced_accuracy_score(label_series, preds)
-                else:
-                    score = None
-            elif _is_pipeline_or_pmml_model(self.model_obj):
-                predictions = self.model_obj.predict_proba(model_input)[:,
-                              1]  # probability of score=1 (continuous value)
+                predictions = self.model_obj.predict(model_input)
+                # Probability of class 1
+                predictions = np.asarray(predictions[predictions.columns[1]], dtype=float)
+                # Threshold at 0.5: >=0.5 -> 1, else 0
+                preds = np.rint(predictions)
 
-                # preds = self.model_obj.predict(pred_features) # generate integer values to allow BA calculation to work
-                preds = np.rint(
-                    predictions)  # convert to integer to allow BA calculation to work (faster than running predict)
-                # print(preds)
-                label_series = get_numeric_series(pred_labels)
-                if label_series.notna().all():
-                    score = balanced_accuracy_score(label_series, preds)
-                else:
+                y_true = get_numeric_series(pred_labels)
+                mask = ~y_true.isna()
+                if mask.sum() == 0:
+                    # No valid labels; you’re likely running inference only
+                    logging.debug("No true labels available; skipping balanced_accuracy_score.")
                     score = None
+                else:
+                    y_pred = np.asarray(preds, dtype=int)
+                    score = balanced_accuracy_score(y_true[mask].astype(int), y_pred[mask])
+        
+            elif _is_pipeline_or_pmml_model(self.model_obj):
+                # Probability of class 1
+                predictions = self.model_obj.predict_proba(model_input)[:, 1]
+                # Threshold at 0.5
+                preds = np.rint(predictions)
+                                
+
+                y_true = pd.to_numeric(pd.Series(pred_labels), errors='coerce')
+                mask = ~y_true.isna()
+                if mask.sum() == 0:
+                    # No valid labels; you’re likely running inference only
+                    logging.debug("No true labels available; skipping balanced_accuracy_score.")
+                    score = None
+                else:
+                    y_pred = np.asarray(preds, dtype=int)
+                    score = balanced_accuracy_score(y_true[mask].astype(int), y_pred[mask])
+
             else:
                 print("Cant handle ", type(self.model_obj))
+                
 
             if score is not None:
                 logging.debug(r'Balanced Accuracy for Test data = {score}'.format(score=score))
             else:
                 logging.debug("Skipping Balanced Accuracy for Test data because labels are missing")
 
+        
+        elif self.is_binary and self.num_categories == 3:
+            
+            #TODO: do we need to somehow preserve the probabilities?
+            #TODO make it work 
+            
+            probs = self.model_obj.predict_proba(model_input)
+            predictions = np.argmax(probs, axis=1)
+            # print(predictions)            
+        
         elif not self.is_binary:
 
             # inputFolder = 'C:/Users/TMARTI02/OneDrive - Environmental Protection Agency (EPA)/000 Papers/2024 tetko challenge/modeling/'
@@ -1059,6 +1424,36 @@ class GCM(Model):
         self.hyperparameter_grid = {}  
         self.description = 'group contribution model multilinear regression model with frag descriptors >= min_count'
         self.description_url = 'https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.LinearRegression.html'
+
+
+class HUBER(Model):
+    def __init__(self, df_training=None, remove_log_p_descriptors=False, n_jobs=1):
+        Model.__init__(self, df_training, remove_log_p_descriptors, n_jobs=n_jobs)
+        self.regressor_name = 'huber'
+        self.version = '1.0'
+        self.hyperparameter_grid = {}
+        self.description = 'group contribution model trained using Huber regression to improve robustness to outliers with frag descriptors >= min_count'
+        self.description_url = 'https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.HuberRegressor.html'
+
+
+class RANSAC(Model):
+    def __init__(self, df_training=None, remove_log_p_descriptors=False, n_jobs=1):
+        Model.__init__(self, df_training, remove_log_p_descriptors, n_jobs=n_jobs)
+        self.regressor_name = "ransac"
+        self.version = "1.0"
+        self.hyperparameter_grid = {}
+        self.description = "group contribution model trained using RANSAC (RANdom SAmple Consensus) to improve robustness to outliers with frag descriptors >= min_count"
+        self.description_url = "https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.RANSACRegressor.html#sklearn.linear_model.RANSACRegressor"
+
+
+class THEIL_SEN(Model):
+    def __init__(self, df_training=None, remove_log_p_descriptors=False, n_jobs=1):
+        Model.__init__(self, df_training, remove_log_p_descriptors, n_jobs=n_jobs)
+        self.regressor_name = "theil_sen"
+        self.version = "1.0"
+        self.hyperparameter_grid = {}
+        self.description = "group contribution model trained using a Theil-Sen estimator to improve robustness to outliers with frag descriptors >= min_count"
+        self.description_url = "https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.TheilSenRegressor.html#sklearn.linear_model.TheilSenRegressor"
 
 
 class LAS(Model):
@@ -1236,18 +1631,32 @@ class ModelDescription:
         self.omitSalts = model.omitSalts
         self.qsarReadyRuleSet = model.qsarReadyRuleSet
         self.is_binary = model.is_binary
+        
+        if hasattr(model, "num_categories"):
+            self.num_categories = model.num_categories
+        
         self.remove_log_p_descriptors = model.remove_log_p_descriptors
         self.hyperparameter_grid = model.hyperparameter_grid
         self.hyperparameters = model.hyperparameters  # final hyperparameters
         self.training_stats = model.training_stats
         self.use_pmml = model.use_pmml
 
+        # New Attributes
+        self.externalDatasetName = getattr(model, "external_dataset_name", None)
+
+        self.numExternal = getattr(model, "num_external", None)
+
         if hasattr(model, "training_descriptor_std_devs"):
-            self.include_standardization_in_pmml = False
+            self.scale_features = False
             self.training_descriptor_std_devs = model.training_descriptor_std_devs
             self.training_descriptor_means = model.training_descriptor_means
         else:
-            self.include_standardization_in_pmml = True
+            self.scale_features = True
+            
+                
+        if hasattr(model, "self.feature_rename_map"):
+            self.feature_rename_map=model.feature_rename_map
+            
 
     def to_json(self):
         """Returns description as a JSON"""
@@ -1277,7 +1686,7 @@ def runExamples():
     # Demonstrate KNN usage
     print(r"Executing KNN")
     model = model_ws_utilities.instantiateModel(training_df, n_jobs=8, qsar_method='knn', remove_log_p=False,
-                                                use_pmml_pipeline=False, include_standardization_in_pmml=False)
+                                                use_pmml_pipeline=False, scale_features=False)
     model.build_model(False, False,
                       None)  # Note we now handle using an embedding by passing a descriptor_names list. By default it is a None type -- this will use all descriptors in df
     test_score = model.do_predictions(pred_df, return_score=True)
@@ -1285,21 +1694,21 @@ def runExamples():
     # Demonstrate RF usage
     print(r"Executing RF")
     model = model_ws_utilities.instantiateModel(training_df, n_jobs=8, qsar_method='rf', remove_log_p=False,
-                                                use_pmml_pipeline=False, include_standardization_in_pmml=False)
+                                                use_pmml_pipeline=False, scale_features=False)
     model.build_model(False, False, None)
     test_score = model.do_predictions(pred_df, return_score=True)
 
     # Demonstrate SVM usage
     print(r"Executing SVM")
     model = model_ws_utilities.instantiateModel(training_df, n_jobs=8, qsar_method='svm', remove_log_p=False,
-                                                use_pmml_pipeline=False, include_standardization_in_pmml=False)
+                                                use_pmml_pipeline=False, scale_features=False)
 
     model.build_model(False, False, None)
     test_score = model.do_predictions(pred_df, return_score=True)
 
     print(r"Executing XGB")
     model = model_ws_utilities.instantiateModel(training_df, n_jobs=8, qsar_method='xgb', remove_log_p=False,
-                                                use_pmml_pipeline=False, include_standardization_in_pmml=False)
+                                                use_pmml_pipeline=False, scale_features=False)
     model.build_model(False, False, None)
     test_score = model.do_predictions(pred_df, return_score=True)
 

@@ -138,7 +138,7 @@ KmHL: Final[str] = "Fish biotransformation half-life (Km)"  # OPERA
 LOG_BCF_FISH_WHOLEBODY: Final[str] = "LogBCF_Fish_WholeBody"  # should just be Fish whole body bioconcentration factor
 
 # Additional OPERA properties:
-RBIODEG: Final[str] = "Ready biodegradability"  # OPERA (binary)
+RBIODEG: Final[str] = "Ready Binary Biodegradability"  # OPERA (binary)
 FUB: Final[str] = "Fraction unbound in human plasma"  # OPERA
 RT: Final[str] = "Liquid chromatography retention time"  # OPERA
 CLINT: Final[str] = "Human hepatic intrinsic clearance"  # OPERA
@@ -312,16 +312,29 @@ BALANCED_ACCURACY: Final[str] = "BA"
 SENSITIVITY: Final[str] = "SN"
 SPECIFICITY: Final[str] = "SP"
 CONCORDANCE: Final[str] = "Concordance"
+
 POS_CONCORDANCE: Final[str] = "PosConcordance"
 NEG_CONCORDANCE: Final[str] = "NegConcordance"
+
+RECALL_CLASS_0: Final[str] ="RECALL_CLASS_0"
+RECALL_CLASS_1: Final[str] ="RECALL_CLASS_1"
+RECALL_CLASS_2: Final[str] ="RECALL_CLASS_2"
+
+
+
 PEARSON_RSQ: Final[str] = "PearsonRSQ"
 
+
+            
+
+TAG_EXTERNAL: Final[str] = "_External"
 TAG_TEST: Final[str] = "_Test"
 TAG_TRAINING: Final[str] = "_Training"
 TAG_CV: Final[str] = "_CV"
 
 R2_TEST: Final[str] = R2 + TAG_TEST
 Q2_TEST: Final[str] = Q2 + TAG_TEST
+Q2_EXTERNAL: Final[str] = Q2 + TAG_EXTERNAL
 
 Q2_F3_TEST: Final[str] = "Q2_F3" + TAG_TEST
 MAE_TEST: Final[str] = MAE + TAG_TEST

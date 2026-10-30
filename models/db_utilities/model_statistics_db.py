@@ -9,6 +9,7 @@ from model_ws_db_utilities import ModelInitializer, ModelPredictor
 from models.ModelBuilder import  Model
 import util.predict_constants as pc
 import json
+from typing import Optional
 
 from sqlalchemy import text
 from datetime import datetime
@@ -83,27 +84,16 @@ def determineApplicabilityDomainBatch(model: Model, applicabilityDomainName, df_
         embedding=model.embedding,
         # applicability_domain=model.applicabilityDomainName,
         applicability_domain=applicabilityDomainName,
-        filterColumnsInBothSets=True)
+        filterColumnsInBothSets=False)
     return output
 
-
-def calculate_ad_stats(session, model:Model):
-
-    mi = ModelInitializer()
-    mi.get_training_prediction_instances(session, model)
-
-    df_preds_test = mi.get_predictions(session, model=model, split_num=1, fk_splitting_id=1)
-    df_ad = determineApplicabilityDomainBatch(model, model.applicabilityDomainName, model.df_prediction)
-    
-    # from utils import print_first_row
-    # print_first_row(df_ad)
-    
-    calculate_AD_stats(df_ad, df_preds_test, pc.TAG_TEST, model.modelId, session)
 
 def updateStatsPredictModuleModels():
 
     try:
         session = getSession()
+
+        create_statistics(session)
 
         mi = ModelInitializer()
 
@@ -114,10 +104,14 @@ def updateStatsPredictModuleModels():
         # Process the result
         for row in results:
             model = mi.init_model(row.id)
+            
             # print(json.dumps(json.loads(model.get_model_description()), indent=4))
             # recalculate_test_set_stats(session, model)
             # redo_cv_stats(session, model)
-            calculate_ad_stats(session, model)
+            
+            df_ad = determineApplicabilityDomainBatch(model, model.applicabilityDomainName, model.df_prediction)
+            calculate_AD_stats(df_ad, model.df_preds_test, pc.TAG_TEST, model, session)
+
             # if True:
             #     break # stop after first model for testing
 
@@ -128,7 +122,7 @@ def updateStatsPredictModuleModels():
         # Close the session - close it later after get training/test sets
         session.close()
 
-def calculate_AD_stats(df_ad, df_preds, tag, model_id, session):
+def calculate_AD_stats(df_ad, df_preds, tag, model, session):
 
     merged_df = pd.merge(df_ad, df_preds, left_on='idTest', right_on='id')
     # print(merged_df.columns)
@@ -155,14 +149,59 @@ def calculate_AD_stats(df_ad, df_preds, tag, model_id, session):
 
     for statistic_name in dict_stats:
         new_statistic_value = dict_stats[statistic_name]
-        print(f"model_id:{model_id}, statistic_name:{statistic_name}, new_statistic_value:{new_statistic_value:.3f}")
-        update_statistic_value(session, model_id, statistic_name, new_statistic_value, "tmarti02")
+        print(f"model_name:{model.modelName}, model_id:{model.modelId}, statistic_name:{statistic_name}, new_statistic_value:{new_statistic_value:.3f}")
+        
+        update_statistic_value(session, model.modelId, statistic_name, new_statistic_value, "tmarti02")
 
     # print(dict_stats)
 
     return MAE_inside_AD, MAE_outside_AD, coverage
 
-def update_statistic_value(session, model_id: int, statistic_name: str, new_statistic_value: float, user_id: str):
+
+def create_statistics(session):
+    """
+    Insert two rows into qsar_models.statistics and do nothing if they already exist.
+    - Assumes a UNIQUE constraint on (name) so ON CONFLICT (name) DO NOTHING works.
+    - id is auto-increment, so it is omitted.
+    - created_at uses datetime.now().
+    """
+    now = datetime.now()
+    rows = [
+        {
+            "created_at": now,
+            "created_by": "tmarti02",
+            "description": "Mean absolute error for test set inside the applicability domain",
+            "is_binary": False,
+            "name": "MAE_Test_inside_AD",
+            "updated_at": None,
+            "updated_by": None,
+        },
+        {
+            "created_at": now,
+            "created_by": "tmarti02",
+            "description": "Mean absolute error for test set outside the applicability domain",
+            "is_binary": False,
+            "name": "MAE_Test_outside_AD",
+            "updated_at": None,
+            "updated_by": None,
+        },
+    ]
+
+    insert_sql = text("""
+        INSERT INTO qsar_models.statistics
+            (created_at, created_by, description, is_binary, name, updated_at, updated_by)
+        VALUES
+            (:created_at, :created_by, :description, :is_binary, :name, :updated_at, :updated_by)
+        ON CONFLICT (name) DO NOTHING
+    """)
+
+    session.execute(insert_sql, rows)
+    session.commit()
+    
+    
+
+
+def update_statistic_value(session, model_id: int, statistic_name: str, new_statistic_value: float, user_id: str, upload_to_db: Optional[bool]=True):
     try:
         # Query to find the statistic ID
         statistic_id_result = session.execute(
@@ -178,7 +217,7 @@ def update_statistic_value(session, model_id: int, statistic_name: str, new_stat
         # Query to check if the statistic already exists for the model
         existing_statistic_result = session.execute(
             text("""
-                SELECT 1 FROM qsar_models.model_statistics
+                SELECT ms.statistic_value FROM qsar_models.model_statistics as ms
                 WHERE fk_model_id = :model_id AND fk_statistic_id = :statistic_id
             """),
             {"model_id": model_id, "statistic_id": statistic_id}
@@ -189,50 +228,62 @@ def update_statistic_value(session, model_id: int, statistic_name: str, new_stat
         #
         # if True:
         #     return
+        if upload_to_db:
+            if existing_statistic_result is None:
+                # Insert if not exists
+                session.execute(
+                    text("""
+                        INSERT INTO qsar_models.model_statistics (
+                            fk_model_id, fk_statistic_id, statistic_value, created_at, updated_at, created_by, updated_by
+                        ) VALUES (
+                            :model_id, :statistic_id, :statistic_value, :created_at, :updated_at, :created_by, :updated_by
+                        )
+                    """),
+                    {
+                        "model_id": model_id,
+                        "statistic_id": statistic_id,
+                        "statistic_value": new_statistic_value,
+                        "created_at": datetime.now(),
+                        "updated_at": datetime.now(),
+                        "created_by": user_id,
+                        "updated_by": user_id
+                    }
+                )
+                old_statistic_value = None
+            elif existing_statistic_result[0] != new_statistic_value:
+                # Update if exists
+                session.execute(
+                    text("""
+                        UPDATE qsar_models.model_statistics
+                        SET statistic_value = :statistic_value,
+                            updated_at = :updated_at,
+                            updated_by = :updated_by
+                        WHERE fk_model_id = :model_id AND fk_statistic_id = :statistic_id
+                    """),
+                    {
+                        "model_id": model_id,
+                        "statistic_id": statistic_id,
+                        "statistic_value": new_statistic_value,
+                        "updated_at": datetime.now(),
+                        "updated_by": user_id
+                    }
+                )
+                old_statistic_value = existing_statistic_result[0]
+            else:
+                old_statistic_value = existing_statistic_result[0]
 
-        if existing_statistic_result is None:
-            # Insert if not exists
-            session.execute(
-                text("""
-                    INSERT INTO qsar_models.model_statistics (
-                        fk_model_id, fk_statistic_id, statistic_value, created_at, updated_at, created_by, updated_by
-                    ) VALUES (
-                        :model_id, :statistic_id, :statistic_value, :created_at, :updated_at, :created_by, :updated_by
-                    )
-                """),
-                {
-                    "model_id": model_id,
-                    "statistic_id": statistic_id,
-                    "statistic_value": new_statistic_value,
-                    "created_at": datetime.now(),
-                    "updated_at": datetime.now(),
-                    "created_by": user_id,
-                    "updated_by": user_id
-                }
-            )
+            # Commit the transaction
+            session.commit()
         else:
-            # Update if exists
-            session.execute(
-                text("""
-                    UPDATE qsar_models.model_statistics
-                    SET statistic_value = :statistic_value,
-                        updated_at = :updated_at,
-                        updated_by = :updated_by
-                    WHERE fk_model_id = :model_id AND fk_statistic_id = :statistic_id
-                """),
-                {
-                    "model_id": model_id,
-                    "statistic_id": statistic_id,
-                    "statistic_value": new_statistic_value,
-                    "updated_at": datetime.now(),
-                    "updated_by": user_id
-                }
-            )
+            if existing_statistic_result is not None:
+                old_statistic_value = existing_statistic_result[0]
+            else:
+                old_statistic_value = None
 
-        # Commit the transaction
-        session.commit()
+        return old_statistic_value, new_statistic_value
+    
     except Exception as e:
-        e.with_traceback()
+        traceback.print_exc()
         session.rollback()
         raise e
 
@@ -264,7 +315,7 @@ def compare_stats(model, stats_new):
 if __name__ == '__main__':
     
     from dotenv import load_dotenv
-    load_dotenv('../../personal.env')
+    load_dotenv('../../personal.env') #change to .env to use SDE database 
     
     # print(username)
     updateStatsPredictModuleModels()

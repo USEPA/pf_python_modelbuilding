@@ -14,7 +14,7 @@ class DependencyResponses(unittest.TestCase):
   uri='mongodb://user:password@host/db?replicaSet=rs';self.assertEqual(normalize_mongo_hosts(uri),uri)
  def test_get_storage_failure(self):
   predictor=Mock();predictor.predictFromDB.side_effect=ModelArtifactCacheUnavailableError('private connection details')
-  env=dict(JSONResponse=JSONResponse,ModelArtifactCacheUnavailableError=ModelArtifactCacheUnavailableError,_get_request_predictor=lambda:predictor,build_error_response=lambda smi,code,message:{'error':{'code':code,'message':message}})
+  env=dict(JSONResponse=JSONResponse,_json_response=JSONResponse,ModelArtifactCacheUnavailableError=ModelArtifactCacheUnavailableError,_get_request_predictor=lambda:predictor,build_error_response=lambda smi,code,message:{'error':{'code':code,'message':message}})
   fn=load_function('util/helpers.py','make_predictdb_response',env);r=fn(1066,smiles='CCO');self.assertEqual(r.status_code,503);self.assertNotIn(b'private',r.body)
   self.assertEqual(fn(1066).status_code,400)
  def test_batch_storage_failure(self):

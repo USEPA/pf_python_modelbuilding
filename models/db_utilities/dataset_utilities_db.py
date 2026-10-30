@@ -14,11 +14,7 @@ import numpy as np
 
 from utils import print_first_row
 from model_ws_db_utilities import getSession
-import webbrowser      
-import os          
-
-
-
+from models.ModelBuilder import Model
 
 
     
@@ -35,16 +31,6 @@ def _load_df(tsv_string):
     return df
 
 
-def get_training_cv_instances(session, dataset_name, descriptor_set_name):
-    folds = {}
-    for i in range(1, 6):
-        fold_splitting_name = f'RND_REPRESENTATIVE_CV{i}'
-            
-        df_training, df_prediction = get_training_prediction_instances(
-            session, dataset_name, descriptor_set_name, fold_splitting_name
-        )
-        folds[i] = {"train": df_training, "pred": df_prediction}
-    return folds
 
 def getSqlMappedDataPoints():
         """
@@ -130,8 +116,8 @@ def get_dataset_details(session, dataset_name):
         return row_dict
 
     except Exception as ex:
-        ex.with_traceback()
         print(f"Exception occurred: {ex}")
+        raise
 
 
 
@@ -165,6 +151,8 @@ def get_training_ids(session, datasetName, descriptorSetName, splittingName):
         return None     
 
 
+
+
 # @timer    
 def get_training_prediction_instances(session, datasetName, descriptorSetName, splittingName):
 
@@ -190,6 +178,7 @@ def get_training_prediction_instances(session, datasetName, descriptorSetName, s
             WHERE d.name = :datasetName
             AND ds.name = :descriptorSetName
             AND s.name = :splittingName
+            AND dv.values_tsv IS NOT NULL
             ORDER BY dp.canon_qsar_smiles;
             """)
         
@@ -233,9 +222,247 @@ def get_training_prediction_instances(session, datasetName, descriptorSetName, s
 
 
 
-from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
-import logging
+def get_training_prediction_instances2(session, datasetName, descriptorService, splittingName):
+    try:
+        # Get descriptor headers
+        sql_headers = text("""
+            SELECT ds.headers_tsv
+            FROM qsar_descriptors.descriptor_sets ds
+            WHERE ds.descriptor_service = :descriptorService
+            LIMIT 1
+        """)
+
+        results = session.execute(
+            sql_headers,
+            {'descriptorService': descriptorService}
+        ).fetchone()
+
+        if results is None or results[0] is None:
+            logging.warning(
+                "No descriptor headers found for descriptorService=%s",
+                descriptorService
+            )
+            return None, None
+
+        instance_header = "ID\tProperty\t" + results[0] + "\r\n"
+
+        sql = text("""
+            SELECT
+                dp.canon_qsar_smiles,
+                dp.qsar_property_value,
+                dv.values_tsv,
+                dpis.split_num
+            FROM qsar_datasets.datasets d
+            JOIN qsar_datasets.data_points dp
+                ON dp.fk_dataset_id = d.id
+            JOIN qsar_descriptors.descriptor_values dv
+                ON dp.canon_qsar_smiles = dv.canon_qsar_smiles
+            JOIN qsar_descriptors.descriptor_sets ds
+                ON ds.id = dv.fk_descriptor_set_id
+            JOIN qsar_datasets.data_points_in_splittings dpis
+                ON dpis.fk_data_point_id = dp.id
+            JOIN qsar_datasets.splittings s
+                ON s.id = dpis.fk_splitting_id
+            WHERE d.name = :datasetName
+              AND ds.descriptor_service = :descriptorService
+              AND s.name = :splittingName
+              AND dv.values_tsv IS NOT NULL
+            ORDER BY dp.canon_qsar_smiles
+        """)
+
+        sb_training = [instance_header]
+        sb_prediction = [instance_header]
+
+        results = session.execute(
+            sql,
+            {
+                'datasetName': datasetName,
+                'descriptorService': descriptorService,
+                'splittingName': splittingName
+            }
+        )
+
+        for row in results:
+            chemical_id, qsar_property_value, descriptors, split_num = row
+            instance = _generate_instance(chemical_id, qsar_property_value, descriptors)
+
+            if instance is None:
+                logging.debug(
+                    "null instance datasetName=%s descriptorService=%s chemical_id=%s",
+                    datasetName,
+                    descriptorService,
+                    chemical_id
+                )
+                continue
+
+            if split_num == 0:
+                sb_training.append(instance)
+            elif split_num == 1:
+                sb_prediction.append(instance)
+
+        df_training = _load_df(''.join(sb_training))
+        df_prediction = _load_df(''.join(sb_prediction))
+
+        logging.debug("trainingSet shape %s", df_training.shape)
+        logging.debug("predictionSet shape %s", df_prediction.shape)
+
+        return df_training, df_prediction
+
+    except SQLAlchemyError:
+        logging.exception("An exception was thrown!")
+        return None, None
+
+def get_external_instances(session, model: Model):
+        # TODO: Finish implementation
+        logging.debug("Getting model external set TSVs")
+        
+        sql = text("""
+        select headers_tsv from qsar_descriptors.descriptor_sets ds
+        where ds.name=:descriptorSetName
+        """)
+    
+        try:
+            results = session.execute(sql, {'descriptorSetName': model.descriptorSetName}).fetchone()
+            instance_header = "ID\tProperty\t" + results[0] + "\r\n"
+    
+            sql = text("""
+                select dp.canon_qsar_smiles, dp.qsar_property_value, dv.values_tsv
+                from qsar_datasets.data_points dp
+                join qsar_datasets.datasets d
+                    on dp.fk_dataset_id = d.id
+                join qsar_descriptors.descriptor_values dv
+                    on dp.canon_qsar_smiles = dv.canon_qsar_smiles
+                join qsar_descriptors.descriptor_sets ds
+                    on dv.fk_descriptor_set_id = ds.id
+                where d.name = :datasetName
+                and ds.name = :descriptorSetName
+                AND dv.values_tsv IS NOT NULL
+                order by dp.canon_qsar_smiles;
+                """)
+
+            sb_external = [instance_header]
+
+            counter_external = 0
+
+            results = session.execute(sql, {'datasetName': model.external_dataset_name, 'descriptorSetName': model.descriptorSetName})
+
+            for row in results:
+                chemical_id, qsar_property_value, descriptors = row
+                instance = _generate_instance(chemical_id, qsar_property_value, descriptors)
+
+                if instance is None:
+                    logging.debug(f"{id}\tnull instance\tdatasetName={model.external_dataset_name}\tdescriptorSetName={model.descriptorSetName}")
+                    continue
+
+                sb_external.append(instance)
+                counter_external += 1
+
+            # model.df_external = _load_df("".join(sb_external))
+            df_external = _load_df("".join(sb_external))
+
+            # model.num_external = model.df_external.shape[0]
+            
+            logging.debug(f"external_set shape:{df_external.shape}")
+
+            return df_external
+
+        except SQLAlchemyError as ex:
+            print(f"An error occurred: {ex}")
+        finally:
+            pass
+
+
+def get_training_cv_instances(session, dataset_name, descriptor_set_name):
+    folds = {}
+    for i in range(1, 6):
+        fold_splitting_name = f'RND_REPRESENTATIVE_CV{i}'
+            
+        df_training, df_prediction = get_training_prediction_instances(
+            session, dataset_name, descriptor_set_name, fold_splitting_name
+        )
+        folds[i] = {"train": df_training, "pred": df_prediction}
+    return folds
+
+
+
+from sklearn.model_selection import PredefinedSplit
+
+def make_cv_for_base_training(df_training_base, folds, id_col="ID", y_col="Property"):
+    """
+    Build a PredefinedSplit CV for scikit-learn that:
+      - uses df_training_base rows as the sample universe,
+      - assigns fold test membership from folds[i]["pred"] (returned by get_training_cv_instances),
+      - ensures IDs match df_training_base[id_col] exactly.
+
+    Returns:
+      X (DataFrame), y (Series), cv (PredefinedSplit), feature_cols (list[str])
+    """
+    # Basic checks
+    if id_col not in df_training_base.columns or y_col not in df_training_base.columns:
+        raise ValueError(f"df_training_base must have columns '{id_col}' and '{y_col}'")
+
+    # Keep a clean index and consistent ID dtype
+    df = df_training_base.reset_index(drop=True).copy()
+    # Convert IDs to string for robust matching (optional; drop if IDs are numeric and consistent)
+    df[id_col] = df[id_col].astype(str)
+
+    # Build mapping of ID -> fold_id (0-based) from the CV folds' test (pred) sets
+    id_to_fold = {}
+    all_cv_test_ids = []
+
+    for fold_key, fold_dict in sorted(folds.items(), key=lambda kv: kv[0]):
+        pred_df = fold_dict.get("pred")
+        if pred_df is None or pred_df.empty:
+            continue
+
+        # Be robust to dtype mismatches
+        pred_ids = pred_df[id_col].astype(str).tolist()
+        fold_id = int(fold_key) - 1  # keys are 1..K in your get_training_cv_instances()
+
+        for _id in pred_ids:
+            all_cv_test_ids.append(_id)
+            if _id in id_to_fold and id_to_fold[_id] != fold_id:
+                raise ValueError(f"ID '{_id}' appears as test in multiple folds: {id_to_fold[_id]} and {fold_id}")
+            id_to_fold[_id] = fold_id
+
+    # Validate membership relative to base training
+    train_ids_set = set(df[id_col].tolist())
+    test_only_outside = sorted(set(all_cv_test_ids) - train_ids_set)
+    
+    if test_only_outside:
+        # These IDs exist in the CV pred sets but not in the base training set.
+        # We ignore them in the test_fold array (they won't be used by scikit-learn anyway).
+        print(f"Warning: {len(test_only_outside)} CV test IDs not in base training; they will be ignored. "
+              f"Examples: {test_only_outside[:5]}")
+
+    # Build test_fold array aligned to df rows:
+    #  - value = fold_id (0..K-1) if row is in that fold's test set,
+    #  - value = -1 if the row never appears as test in any CV fold (always-train row).
+    test_fold = np.full(len(df), -1, dtype=int)
+    missing_from_all_folds = 0
+
+    id_to_index = {idv: idx for idx, idv in enumerate(df[id_col].tolist())}
+    for _id, fold_id in id_to_fold.items():
+        idx = id_to_index.get(_id)
+        if idx is not None:
+            test_fold[idx] = fold_id
+
+    # Report any base training IDs missing from all CV test sets
+    missing_from_all_folds = int((test_fold == -1).sum())
+    if missing_from_all_folds > 0:
+        print(f"Note: {missing_from_all_folds} base training rows are not in any CV fold's test set "
+              f"(they will be in the training set for every fold).")
+
+    cv = PredefinedSplit(test_fold)
+
+    # Build X and y from the base training DataFrame, using its columns only
+    feature_cols = [c for c in df.columns if c not in (id_col, y_col)]
+    X = df[feature_cols].copy()
+    y = df[y_col].copy()
+
+    return X, y, cv, feature_cols
+
+
 
 def get_instances_excluding(
     session,
@@ -278,6 +505,7 @@ def get_instances_excluding(
                     WHERE d2.name = :datasetName2
                       AND dp2.canon_qsar_smiles = dp.canon_qsar_smiles
               )
+              AND dv.values_tsv IS NOT NULL
             ORDER BY dp.canon_qsar_smiles
         """)
 
@@ -483,7 +711,7 @@ def add_model_prediction_to_df(df, model_id, pred_name, add_squared_column=True)
     df_kow = df_kow[['ID', pred_name]]
     
     if add_squared_column:
-        df_kow[f'{pred_name}_squared'] = df_kow[pred_name] ** 2
+        df_kow[f'{pred_name}2'] = df_kow[pred_name] ** 2
     
 # print(test_set_kow[0])
     df = df.merge(df_kow, on='ID', how='left', validate='m:1')
@@ -492,8 +720,6 @@ def add_model_prediction_to_df(df, model_id, pred_name, add_squared_column=True)
 
 
 def getLogKowPredictionsForDataset():
-
-    
     dataset_name = "KOC v1 modeling"
     session = getSession()
     descriptor_set_name = "WebTEST-default"
@@ -505,6 +731,24 @@ def getLogKowPredictionsForDataset():
 
     df_prediction = add_model_prediction_to_df(df_prediction, model_id, pred_name)
     df_training = add_model_prediction_to_df(df_training, model_id, pred_name)
+
+    return df_training, df_prediction
+
+
+def getBcfPredictionsForDataset():
+    dataset_name = "exp_prop_BCF_v1_modeling"
+    session = getSession()
+    descriptor_set_name = "WebTEST-default"
+    splitting_name = "RND_REPRESENTATIVE"
+    df_training, df_prediction = get_training_prediction_instances(session, dataset_name, descriptor_set_name, splitting_name)
+
+    model_id = str(1069)
+    pred_name = 'LOGP_Martin'
+
+    df_prediction = add_model_prediction_to_df(df_prediction, model_id, pred_name)
+    df_training = add_model_prediction_to_df(df_training, model_id, pred_name)
+
+    return df_training, df_prediction
 
 
 if __name__ == '__main__':
