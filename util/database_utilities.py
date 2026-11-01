@@ -36,16 +36,31 @@ import pandas as pd
 
 import os
 import json
+from types import SimpleNamespace
 
  
 class DatabaseUtilities:
 
-    def __init__(self, schema, session=None):
+    def __init__(self, schema, session=None, backend=None):
         
         self.schema = schema
         
         # cache key: (id(engine), schema or None, table)
         self._class_cache: Dict[Tuple[int, Optional[str], str], type] = {}
+
+        from db.project_data_store import get_project_repository, is_mongo_repository
+        selected = (backend or os.getenv("PREDICTOR_DATA_BACKEND", "mongo")).lower()
+        if session is not None:
+            self.session = session
+            self.engine = None if is_mongo_repository(session) else self._engine_from_session(session)
+            self.SessionLocal = None if self.engine is None else sessionmaker(bind=self.engine)
+            return
+        if selected == "mongo":
+            self.session = get_project_repository(backend="mongo")
+            self.engine = self.SessionLocal = None
+            return
+        if selected not in {"postgres", "postgresql", "sql"}:
+            raise ValueError("PREDICTOR_DATA_BACKEND must be mongo or postgres")
 
         # Build the engine once and reuse it
         connect_url = URL.create(
@@ -70,6 +85,8 @@ class DatabaseUtilities:
             self.session: Session = self.getSession()
 
     def getSession(self) -> Session:
+        if self.SessionLocal is None:
+            return self.session
         return self.SessionLocal()
     
     # ---- internals ---------------------------------------------------------
@@ -143,6 +160,11 @@ class DatabaseUtilities:
         if not filters:
             raise ValueError("Provide at least one column=value filter.")
     
+        from db.project_data_store import is_mongo_repository
+        if is_mongo_repository(self.session):
+            row = self.session.one(f"{self.schema}.{table}", filters)
+            return SimpleNamespace(**row) if row is not None else None
+
         # Resolve the mapped class without hard-coding it.
         # If you need a schema, adapt to pass schema="<schema_name>".
         Model = self._get_mapped_class(table)
@@ -160,6 +182,9 @@ class DatabaseUtilities:
         Return all mapped rows that match the provided filters.
         If no filters are provided, return all rows.
         """
+        from db.project_data_store import is_mongo_repository
+        if is_mongo_repository(self.session):
+            return [SimpleNamespace(**row) for row in self.session.rows(f"{self.schema}.{table}", filters)]
         Model = self._get_mapped_class(table)
     
         if filters:
@@ -178,6 +203,8 @@ class DatabaseUtilities:
         Convert an ORM instance to a dict of its column attributes.
         Relationships and non-column attributes are not included.
         """
+        if isinstance(obj, SimpleNamespace):
+            return vars(obj).copy()
         mapper = sa_inspect(obj.__class__).mapper
         return {attr.key: getattr(obj, attr.key) for attr in mapper.column_attrs}
     
@@ -202,6 +229,9 @@ class DatabaseUtilities:
         """
         Creates a mapping class on the fly and stores in cache. This way you dont have to create a hard coded table class
         """
+        from db.project_data_store import is_mongo_repository
+        if is_mongo_repository(self.session):
+            raise TypeError("Imported Mongo tables are immutable; use the model publication or splitting API for derived data")
         engine = self._engine_from_session(self.session)
         
         cache_key = (id(engine), self.schema, table)
@@ -451,7 +481,19 @@ class DatabaseUtilities:
     
         print(f"\nInserted {len(inserted_ids)} missing statistics definitions.")
 
-def getSession():
+def getSession(backend=None, repository=None, version=None):
+    from db.project_data_store import get_project_repository, is_mongo_repository
+    selected = (backend or os.getenv("PREDICTOR_DATA_BACKEND", "mongo")).lower()
+    if selected == "mongo":
+        if repository is not None:
+            if not is_mongo_repository(repository):
+                raise TypeError("Expected a Mongo project repository")
+            return repository
+        return get_project_repository(backend="mongo", version=version)
+    if selected not in {"postgres", "postgresql", "sql"}:
+        raise ValueError("PREDICTOR_DATA_BACKEND must be mongo or postgres")
+    if repository is not None:
+        raise ValueError("A Mongo repository cannot use the postgres backend")
     connect_url = URL.create(
         drivername='postgresql+psycopg2',
         username=os.getenv('POSTGRES_USER'),

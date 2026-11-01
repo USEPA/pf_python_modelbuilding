@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 from collections import defaultdict
 from functools import wraps
+from datetime import datetime, timezone
 import json
 import mimetypes
 import os
@@ -121,6 +122,8 @@ def _complete_metadata(repo, model):
         if getattr(model, name, None) is None:
             setattr(model, name, value)
     model._project_data_version = repo.version
+    if not hasattr(model, "_project_split_revision"):
+        model._project_split_revision = getattr(repo, "split_revision", None)
 
 
 @_guard_mongo_errors
@@ -143,6 +146,13 @@ def publish_model(repo, model, results, files=None):
         "statistics": model_cache._bson_safe(getattr(model, "modelStatistics", {}) or {}),
         "results": model_cache._bson_safe(results or {}),
         "is_public": bool(getattr(model, "is_public", False)),
+        "created_at": old.get("created_at") if old and old.get("created_at") else datetime.now(timezone.utc),
+        "updated_at": datetime.now(timezone.utc),
+        "dataset_name": getattr(model, "datasetName", None),
+        "descriptor_set_name": getattr(model, "descriptorSetName", None),
+        "splitting_name": getattr(model, "splittingName", None),
+        "model_method_name": getattr(model, "modelMethod", None) or getattr(model, "qsar_method", None),
+        "embedding": list(model.embedding) if getattr(model, "embedding", None) is not None else [],
     }
     describe = getattr(model, "get_model_description_dict", None)
     if callable(describe):
@@ -180,6 +190,17 @@ def publish_model(repo, model, results, files=None):
         import logging
         logging.warning("Permanent model was published; derived cache warming will retry on read")
     return model_id
+
+
+@_guard_mongo_errors
+def get_model_bytes(repo, model_id):
+    publication = _publication(repo, model_id)
+    if publication:
+        return _read_binary(repo, publication["snapshot"])
+    rows = repo.rows("qsar_models.model_bytes", {"fk_model_id": int(model_id)}, sort=[("id", 1)])
+    if not rows or any(row.get("bytes") is None for row in rows):
+        return None
+    return b"".join(bytes(row["bytes"]) for row in rows)
 
 
 @_guard_mongo_errors
@@ -319,14 +340,20 @@ def load_model(repo, model_id):
     if publication:
         model = _restore_model(_read_binary(repo, publication["snapshot"]))
         model._project_data_version = repo.version
+        if not hasattr(model, "_project_split_revision"):
+            model._project_split_revision = None
         return model
+    # Imported estimators were fitted with the original imported assignments.
+    # A newly generated active split must never rewrite their training evidence.
+    if hasattr(repo, "with_split_revision"):
+        repo = repo.with_split_revision(None)
     source, metadata = _metadata_row(repo, model_id)
     if source is None:
         return None
-    rows = repo.rows("qsar_models.model_bytes", {"fk_model_id": int(model_id)}, sort=[("id", 1)])
-    if not rows:
+    payload = get_model_bytes(repo, model_id)
+    if payload is None:
         return None
-    model = _restore_model(b"".join(bytes(row["bytes"]) for row in rows))
+    model = _restore_model(payload)
     for derived in ("_model_details_cache", "_runtime_cache_ready", "_ad_runtime_cache"):
         model.__dict__.pop(derived, None)
     if not hasattr(model, "is_binary"):
@@ -368,6 +395,7 @@ def load_model(repo, model_id):
             model.df_dsstoxRecords_external = _dsstox_records(repo, model.external_dataset_name, external=True)
             model.df_preds_external = _predictions(repo, model_id, model.external_dataset_name, [43], require_membership=False)
     model._project_data_version = repo.version
+    model._project_split_revision = None
     return model
 
 

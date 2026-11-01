@@ -140,6 +140,41 @@ class MongoReportRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.repo = FixtureRepository(fixture_tables())
 
+    def test_public_report_session_factories_use_mongo_without_constructing_sql(self):
+        from models import ModelToExcel as report
+        with patch.dict(os.environ, {"PREDICTOR_DATA_BACKEND": "mongo"}), patch.object(
+            report, "get_project_repository", return_value=self.repo
+        ) as repository, patch.object(report, "create_engine", side_effect=AssertionError("PostgreSQL accessed")), patch.object(
+            report, "sessionmaker", side_effect=AssertionError("PostgreSQL accessed")
+        ):
+            self.assertIsNone(report.DataQuerier.getEngine())
+            self.assertIs(report.DataQuerier.getSession(), self.repo)
+            self.assertIs(report.DataQuerier.getSession(self.repo), self.repo)
+        repository.assert_called_once_with()
+
+    def test_report_session_factories_preserve_explicit_postgres_compatibility(self):
+        from models import ModelToExcel as report
+        from models import ModelToExcelRefactor as legacy
+        engine, session = object(), object()
+        for module in (report, legacy):
+            with self.subTest(module=module.__name__), patch.dict(os.environ, {"PREDICTOR_DATA_BACKEND": "postgres"}), patch.object(
+                module, "create_engine", return_value=engine
+            ) as create_engine, patch.object(module, "sessionmaker", return_value=lambda: session):
+                self.assertIs(module.DataQuerier.getEngine(), engine)
+                self.assertIs(module.DataQuerier.getSession(engine), session)
+                create_engine.assert_called_once()
+
+    def test_incompatible_legacy_report_schema_fails_before_sql_in_mongo_mode(self):
+        from models import ModelToExcelRefactor as legacy
+        with patch.dict(os.environ, {"PREDICTOR_DATA_BACKEND": "mongo"}), patch.object(
+            legacy, "create_engine", side_effect=AssertionError("PostgreSQL accessed")
+        ), patch.object(legacy, "sessionmaker", side_effect=AssertionError("PostgreSQL accessed")):
+            for operation in (legacy.DataQuerier.getEngine, legacy.DataQuerier.getSession,
+                              lambda: legacy.DataQuerier(model_id=501),
+                              lambda: legacy.ModelDataObjects(model_id=501)):
+                with self.subTest(operation=operation), self.assertRaisesRegex(RuntimeError, "models.ModelToExcel"):
+                    operation()
+
     def test_raw_dataframe_preserves_repeated_parameters(self):
         from models.db_utilities.raw_exp_data_db import ExpDataGetter
         frame, names = ExpDataGetter().get_mapped_property_values(self.repo, "model", 4)
@@ -278,13 +313,13 @@ class MongoReportRuntimeTests(unittest.TestCase):
         import pandas as pd
         from models.ModelToExcel import DataQuerier
         frame = pd.DataFrame({"canon_qsar_smiles": ["CCO"]})
-        model = SimpleNamespace(datasetName="model", _project_data_version="original-v1")
+        model = SimpleNamespace(datasetName="model", _project_data_version="original-v1", _project_split_revision="split-v1")
         with patch("models.ModelToExcel.get_project_repository", return_value=self.repo) as get_repository, patch.object(
             DataQuerier, "getEngine", side_effect=AssertionError("PostgreSQL accessed")
         ):
             querier = DataQuerier(model=model, df_pv=frame, df_gmd=frame,
                                  experimental_parameters=pd.DataFrame(columns=["Field", "Description"]))
-        get_repository.assert_called_once_with(version="original-v1")
+        get_repository.assert_called_once_with(version="original-v1", split_revision="split-v1")
         self.assertIs(querier.repository, self.repo)
 
     def test_model_lookup_uses_the_reports_pinned_repository(self):

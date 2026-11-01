@@ -4,7 +4,7 @@ Created on 1/9/23
 """
 from models import df_utilities as dfu
 from applicability_domain import ApplicabilityDomain as adm
-from StatsCalculator import calculate_binary_statistics, calculate_continuous_statistics
+from StatsCalculator import calculate_binary_statistics, calculate_continuous_statistics, calculate_ternary_statistics_sklearn
 
 # strTESTApplicabilityDomainEmbeddingCosine = "TEST Cosine Similarity Embedding Descriptors"
 # strTESTApplicabilityDomainEmbeddingEuclidean = "TEST Euclidean Distance Embedding Descriptors"
@@ -134,7 +134,7 @@ def generate_applicability_domain_with_preselected_descriptors_api_call(training
     return r.text
 
 
-def generate_consensus_ad(df_predictions, stats_dict, ad_measure_final, is_binary=False, is_external=False):
+def generate_consensus_ad(df_predictions, stats_dict, ad_measure_final, is_binary=False, is_external=False, num_categories=None):
     # Build list of AD columns
     colsAD = [f"AD_{ad.replace(' ', '_')}" for ad in ad_measure_final]
 
@@ -172,8 +172,12 @@ def generate_consensus_ad(df_predictions, stats_dict, ad_measure_final, is_binar
         # Balanced Accuracy path
         cutoff = 0.5  # change if you have a project-wide threshold
 
-        stats_inside = calculate_binary_statistics(valid_inside, cutoff=cutoff, tag=tag)
-        stats_outside = calculate_binary_statistics(valid_outside, cutoff=cutoff, tag=tag)
+        if num_categories == 3:
+            stats_inside = calculate_ternary_statistics_sklearn(valid_inside, tag)
+            stats_outside = calculate_ternary_statistics_sklearn(valid_outside, tag)
+        else:
+            stats_inside = calculate_binary_statistics(valid_inside, cutoff=cutoff, tag=tag)
+            stats_outside = calculate_binary_statistics(valid_outside, cutoff=cutoff, tag=tag)
 
         ba_inside = stats_inside.get(pc.BALANCED_ACCURACY + tag, float('nan'))
         ba_outside = stats_outside.get(pc.BALANCED_ACCURACY + tag, float('nan'))

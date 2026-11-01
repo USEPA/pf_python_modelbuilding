@@ -57,6 +57,7 @@ from models.case_studies.run_model_building_db import (
 
 from util import predict_constants as pc
 from model_ws_db_utilities import getSession, ModelInitializer
+from db.project_data_store import is_mongo_repository
 from model_ws_utilities import call_do_predictions_from_df
 import models.db_utilities.dataset_utilities_db as du  
 from StatsCalculator import calculate_binary_statistics, calculate_continuous_statistics
@@ -445,7 +446,7 @@ def run_biodeg_rifm():
     
     if descriptor_set_name == "WebTEST-default" and "Multiclass" not in dataset_name:
         model=run_dataset(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False, 
-                    ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)  # OK
+                    ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder, repository=session if is_mongo_repository(session) else None)  # OK
         folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
         test_stats = _run_test_set(df_external,model, folder)    
         _summarize_fragrance_results_as_excel(session, folder, dataset_name)
@@ -456,7 +457,7 @@ def run_biodeg_rifm():
     # for method in ['xgb']:
     # for method in ['rf']:
         model=run_dataset(dataset_name=dataset_name, qsar_method=method, feature_selection=False, descriptor_set_name=descriptor_set_name,
-                    ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)  # OK
+                    ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder, repository=session if is_mongo_repository(session) else None)  # OK
     
         folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
         test_stats = _run_test_set(df_external, model, folder)    
@@ -504,16 +505,15 @@ def run_RIFM_model_on_ECHA_test_set():
     descriptor_set_name = "WebTEST-default"
     splitting_name = "RND_REPRESENTATIVE"
     
-    _, df_prediction = du.get_training_prediction_instances(getSession(), dataset_name_ECHA_RIFM, descriptor_set_name, splitting_name)
-
     session = getSession()
+    _, df_prediction = du.get_training_prediction_instances(session, dataset_name_ECHA_RIFM, descriptor_set_name, splitting_name)
     
     model_ids = _get_model_ids(session, dataset_name=dataset_name)
     
     mi = ModelInitializer()
     
     for model_id in model_ids:
-        model = mi.initModel(model_id)
+        model = mi.initModel(model_id, repository=session if is_mongo_repository(session) else None)
         
         # print(model.qsar_method, len(model.embedding))
         if model is not None:
@@ -546,16 +546,15 @@ def run_continuous_model_on_test_set():
     descriptor_set_name = "WebTEST-default"
     splitting_name = "RND_REPRESENTATIVE"
     
-    _, df_prediction = du.get_training_prediction_instances(getSession(), dataset_name_test, descriptor_set_name, splitting_name)
-
     session = getSession()
+    _, df_prediction = du.get_training_prediction_instances(session, dataset_name_test, descriptor_set_name, splitting_name)
     
     model_ids = _get_model_ids(session, dataset_name=dataset_name)
     
     mi = ModelInitializer()
     
     for model_id in model_ids:
-        model = mi.initModel(model_id)
+        model = mi.initModel(model_id, repository=session if is_mongo_repository(session) else None)
         
         # print(model.qsar_method, len(model.embedding))
         if model is not None:
@@ -594,7 +593,8 @@ def run_percentage_biodegradation():
     splitting_name = "RND_REPRESENTATIVE"  
     
     # get the prediction set for the corresponding binary dataset:  
-    _, df_prediction_binary = du.get_training_prediction_instances(getSession(), dataset_name_binary, descriptor_set_name, splitting_name)
+    session = getSession()
+    _, df_prediction_binary = du.get_training_prediction_instances(session, dataset_name_binary, descriptor_set_name, splitting_name)
     
     # append_to_models_folder = ""
     append_to_models_folder = "_0.001"
@@ -603,12 +603,12 @@ def run_percentage_biodegradation():
     log_path = os.path.join(PROJECT_ROOT, "data", "models" + append_to_models_folder, dataset_name, "binary_test_stats.log")  # type: ignore
 
     model = run_dataset(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False,
-                ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)  # OK
+                ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder, repository=session if is_mongo_repository(session) else None)  # OK
     _calculate_stats_for_binary_test_set(df_prediction_binary, model, log_path)
     
     for method in ['rf', 'xgb']: 
         model = run_dataset(dataset_name=dataset_name, qsar_method=method, feature_selection=False,
-                    ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)  # OK
+                    ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder, repository=session if is_mongo_repository(session) else None)  # OK
         _calculate_stats_for_binary_test_set(df_prediction_binary, model, log_path)
                 
     for method in ['rf', 'xgb', 'reg', 'knn']:
@@ -619,7 +619,7 @@ def run_percentage_biodegradation():
                 params.descriptor_coefficient = 0.001  # type: ignore
             model = run_dataset(dataset_name=dataset_name, qsar_method=params.qsar_method, feature_selection=params.feature_selection,
                 params=params, ad_measure_model=ad_measure_model, write_to_db=write_to_db,
-                unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder) 
+                unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder, repository=session if is_mongo_repository(session) else None)
             _calculate_stats_for_binary_test_set(df_prediction_binary, model, log_path)
     
     Results.summarize_model_stats(dataset_name, append_to_models_folder=append_to_models_folder)
@@ -633,7 +633,8 @@ def run_other_test_set(model, dataset_name_other):
     # description = model.get_model_description_dict()
     # print(json.dumps(description,indent=4))
     
-    session=getSession()
+    source_version = getattr(model, "_project_data_version", None)
+    session = getSession(version=source_version, split_revision=getattr(model, "_project_split_revision", None) if source_version else "active")
     from models.db_utilities.dataset_utilities_db import get_training_prediction_instances2
     _, df_prediction = get_training_prediction_instances2(session, dataset_name_other, model.descriptorService, model.splittingName)
     # print(df_prediction.shape)

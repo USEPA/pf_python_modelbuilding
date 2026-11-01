@@ -15,6 +15,7 @@ import logging
 import os
 import pickle
 import gzip
+import tempfile
 
 from dotenv import load_dotenv
 load_dotenv('personal.env')
@@ -31,7 +32,10 @@ from model_ws_db_utilities import ModelPredictor, ModelInitializer
 # why not make the following methods part of a Utility class then call methods from instance of it?
 from model_ws_utilities import get_model_info, call_build_model_with_preselected_descriptors, models, \
     call_build_embedding_ga, call_build_embedding_importance, call_build_embedding_lasso, call_cross_validate, \
-    call_do_predictions, instantiateModelForPrediction, get_model_details, call_generate_plot
+    call_do_predictions, instantiateModelForPrediction, get_model_details, call_generate_plot, get_stored_model
+
+from db.project_data_store import ProjectDataUnavailableError
+from db.model_cache import ModelArtifactCacheUnavailableError
 
 from applicability_domain import applicability_domain_utilities as adu
 
@@ -59,6 +63,12 @@ coloredlogs.install(level=level, milliseconds=True, level_styles=custom_level_st
 app = Flask(__name__)
 log = logging.getLogger('werkzeug')
 log.setLevel(logging.DEBUG)
+
+
+@app.errorhandler(ProjectDataUnavailableError)
+@app.errorhandler(ModelArtifactCacheUnavailableError)
+def model_storage_unavailable(_error):
+    return jsonify(error="Model storage is temporarily unavailable"), 503
 
 
 def get_version():
@@ -124,7 +134,7 @@ def train(qsar_method):
     if training_tsv is None:
         abort(400, 'missing training tsv')
 
-    model_id = obj.get('model_id')  # Retrieves the model number to use for persistent storage
+    model_id = obj.get('model_id')  # Optional identifier in the in-process registry
 
     if obj.get('remove_log_p'):  # Sets boolean remove_log_p from string
         remove_log_p = obj.get('remove_log_p', '').lower() == 'true'
@@ -158,7 +168,7 @@ def train(qsar_method):
     status = 200
 
     # If model number provided for storage, stores the model and sets status 201 CREATED instead
-    if model_id.strip():
+    if model_id and model_id.strip():
         models[model_id] = model
         status = 201
 
@@ -359,7 +369,9 @@ def train_embedding_importance(qsar_method):
                                                          fraction_of_max_importance=fraction_of_max_importance,
                                                          min_descriptor_count=min_descriptor_count,
                                                          max_descriptor_count=max_descriptor_count,
-                                                         use_wards=use_wards)
+                                                         use_wards=use_wards,
+                                                         remove_fragment_descriptors=obj.get('remove_fragment_descriptors', '').lower() == 'true',
+                                                         remove_acnt_descriptors=obj.get('remove_acnt_descriptors', '').lower() == 'true')
 
     result_obj = {}
     result_obj['embedding'] = embedding
@@ -477,10 +489,8 @@ def cross_validate_fold(qsar_method):
 
 
 def convert_starlette_jsonresponse_to_flask(resp):
-    body = resp.body.decode("utf-8")
-    # print(body)
-    data = json.loads(body)
-    return data, resp.status_code
+    """Preserve JSON/HTML bodies, status, and content type from shared handlers."""
+    return app.response_class(resp.body, status=resp.status_code, headers=dict(resp.headers))
 
 
 @app.route('/api/predictor_models/predictDB', methods=['POST', 'GET'])
@@ -526,8 +536,7 @@ def predictDB():
         identifier=identifier,
         report_format=report_format
     )
-    data, status = convert_starlette_jsonresponse_to_flask(response)
-    return data, status 
+    return convert_starlette_jsonresponse_to_flask(response)
 
 @app.route('/api/predictor_models/predict_identifier', methods=['POST', 'GET'])
 def predict_identifier():
@@ -547,36 +556,11 @@ def predict_identifier():
     if report_format not in ['json', 'html']:
         report_format = 'json'
     
-    from API_Utilities import SearchAPI
-    import os
-    serverAPIs = os.getenv("CIM_API_SERVER", "https://cim-dev.sciencedataexperts.com")
-    
-    chemicals, code = SearchAPI.call_resolver_get(serverAPIs, identifier)
-    
-    # print(chemicals, code)
-    
-    if code != 200:
-        return jsonify(error="not_found", message=f"Could not find {identifier}"), 404
-    
-    if len(chemicals) > 0: 
-        smiles = chemicals[0]["chemical"]["smiles"]
-    else:
-        return jsonify(error="not_found", message=f"Could not find {identifier}"), 404
-        
-    mp = ModelPredictor()
-    modelResultsJson = mp.predictFromDB(model_id, smiles)
-    
-    if "invalid" in modelResultsJson.lower():
-        return modelResultsJson, 400
-    
-    if report_format == "html":
-        rc = ReportCreator()
-        html = rc.create_html_report_from_json(modelResultsJson)
-        return html, 200
-    else:
-        return modelResultsJson, 200
+    from util.helpers import make_predictdb_response
 
-    return mp.predictFromDB(model_id, smiles, report_format), 200
+    return convert_starlette_jsonresponse_to_flask(make_predictdb_response(
+        model_id=model_id, identifier=identifier, report_format=report_format
+    ))
 
 
 def _read_text_form_or_file(field_name: str):
@@ -610,9 +594,8 @@ def predict():
     if model_id is None:
         abort(400, 'missing model id')
 
-    if model_id in models:
-        model = models[model_id]
-    else:
+    model = get_stored_model(model_id)
+    if model is None and not model_id.isdecimal():
         abort(400, 'Need to init model or use predictDB API call instead')
 
     if model is None:
@@ -631,26 +614,19 @@ def generate_plot():
 
     plot_type = obj.get('plot_type')
 
-    training_tsv = obj.get('training_tsv')  # Retrieves the prediction data as a TSV
-    if training_tsv is None:
-        training_tsv = request.files.get('prediction_tsv').read().decode('UTF-8')
-
-    prediction_tsv = obj.get('prediction_tsv')  # Retrieves the prediction data as a TSV
-    if prediction_tsv is None:
-        prediction_tsv = request.files.get('prediction_tsv').read().decode('UTF-8')
+    training_tsv = _read_text_form_or_file("training_tsv")
+    prediction_tsv = _read_text_form_or_file("prediction_tsv")
 
     # Can't make predictions without data
     if prediction_tsv is None:
         abort(400, 'missing prediction tsv')
+    if training_tsv is None:
+        abort(400, 'missing training tsv')
     # Can't make predictions without a model
     if model_id is None:
         abort(400, 'missing model id')
 
-    if models[model_id] is not None:
-        # Gets stored model using model number
-        model = models[model_id]
-    else:
-        abort(400, 'Need to init model first')
+    model = get_stored_model(model_id)
 
     # 404 NOT FOUND if no model stored under provided number
     if model is None:
@@ -664,7 +640,7 @@ def generate_plot():
 def initPMML():
     """Loads a model and stores it under the provided number"""
 
-    form_obj = request.get_json()
+    form_obj = dict(request.get_json() or {})
     model_id = form_obj.get('model_id')  # Retrieves the model number to use for persistent storage
 
     # Can't store a model unless number is specified
@@ -684,10 +660,14 @@ def initPMML():
     if form_obj.get('use_sklearn2pmml') is None:
         abort(400, 'missing use_sklearn2pmml')
 
-    if isinstance(form_obj.get('use_sklearn2pmml'), str):
-        use_sklearn2pmml = form_obj.get('use_sklearn2pmml', '').lower() == 'true'
-    else:
-        use_sklearn2pmml = form_obj.get('use_sklearn2pmml')
+    for name in ('use_sklearn2pmml', 'is_binary'):
+        value = form_obj.get(name)
+        if isinstance(value, str) and value.strip().lower() in {'true', 'false'}:
+            value = value.strip().lower() == 'true'
+        if not isinstance(value, bool):
+            abort(400, f'{name} must be a boolean or true/false string')
+        form_obj[name] = value
+    use_sklearn2pmml = form_obj['use_sklearn2pmml']
 
     print('use_sklearn2mml variable', form_obj.get('use_sklearn2pmml'))
 
@@ -701,24 +681,13 @@ def initPMML():
         abort(400, 'missing model bytes')
 
     print('have model file, type = ', type(model_file))
-    pmml_file_path = 'model_api.pmml'
-
-    # model_file.save(pmml_file_path, buffer_size=16384)  # save to hard drive so can load it
-
-    f = open(pmml_file_path, "w")
-    f.write(model_file)
-    f.close()
-
-    print('wrote pmmlfile to harddrive')
-
-    if isinstance(form_obj['is_binary'], bool):
-        is_binary = form_obj['is_binary']
-    else:
-        is_binary = form_obj['is_binary'].lower == 'true'
-
-    model = instantiateModelForPrediction(qsar_method=form_obj['qsar_method'],
-                                          is_binary=is_binary, pmml_file_path=pmml_file_path,
-                                          use_sklearn2pmml=use_sklearn2pmml)  # init from app should take care of this when doing from java
+    with tempfile.TemporaryDirectory(prefix='predictor-pmml-') as directory:
+        pmml_file_path = os.path.join(directory, 'model.pmml')
+        with open(pmml_file_path, 'w', encoding='utf-8') as file:
+            file.write(model_file)
+        model = instantiateModelForPrediction(qsar_method=form_obj['qsar_method'],
+                                              is_binary=form_obj['is_binary'], pmml_file_path=pmml_file_path,
+                                              use_sklearn2pmml=use_sklearn2pmml)
     model.set_details(details=form_obj)
 
     # Stores model under provided number
@@ -826,8 +795,7 @@ def get_file():
 def details(model_id):
     """Returns a detailed description of the QSAR model with version and parameter information (also inits the model if needed)"""
 
-    mi = ModelInitializer()
-    model = mi.init_model(model_id)
+    model = get_stored_model(model_id)
 
     # 404 NOT FOUND if no model stored under provided number
     if model is None:
@@ -859,8 +827,7 @@ def available_models():
 def model_coeffs(model_id):
     """Returns a detailed description of the QSAR model with version and parameter information"""
 
-    mi = ModelInitializer()
-    model = mi.init_model(model_id)
+    model = get_stored_model(model_id)
 
     # 404 NOT FOUND if no model stored under provided number
     if model is None:
@@ -879,7 +846,7 @@ def model_coeffs(model_id):
 def model_obj(model_id):
     """Returns model object"""
 
-    model = models[model_id]
+    model = get_stored_model(model_id)
 
     # 404 NOT FOUND if no model stored under provided number
     if model is None:
@@ -889,8 +856,13 @@ def model_obj(model_id):
         # 404 NOT FOUND if model has no detail information
         abort(404, 'no model object for id ' + model_id)
 
-    # Return model_obj
-    return model.model_obj, 200
+    return send_file(
+        io.BytesIO(pickle.dumps(model.model_obj)),
+        mimetype="application/octet-stream",
+        download_name=f"model_{model_id}.pkl",
+        as_attachment=True,
+        max_age=0,
+    )
 
 
 if __name__ == '__main__':

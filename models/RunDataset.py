@@ -29,7 +29,7 @@ from models.case_studies import run_model_building_db as rmdb
 import models.db_utilities.dataset_utilities_db as du
 from models.db_utilities.raw_exp_data_db import ExpDataGetter
 from models.ModelToExcel import ModelToExcel, ModelDataObjects
-from StatsCalculator import calculate_binary_statistics, calculate_continuous_statistics
+from StatsCalculator import calculate_binary_statistics, calculate_continuous_statistics, calculate_ternary_statistics_sklearn
 from models.EmbeddingFromImportance import perform_iterative_recursive_feature_elimination as run_rfe
 from models.EmbeddingFromImportance import perform_iterative_sequential_feature_selection as run_sfs
 from applicability_domain import applicability_domain_utilities as adu
@@ -257,22 +257,29 @@ class StaticHelpers:
 
 
 class ModelBuilder:
+    @staticmethod
+    def statistics(predictions, tag, is_binary=False, num_categories=None, mean_exp_training=None):
+        if num_categories == 3:
+            return calculate_ternary_statistics_sklearn(predictions, tag)
+        if is_binary:
+            return calculate_binary_statistics(predictions, 0.5, tag)
+        if mean_exp_training is None:
+            mean_exp_training = predictions["exp"].mean()
+        return calculate_continuous_statistics(predictions, mean_exp_training, tag)
+
     @staticmethod 
     def predict(model, df, tag, is_binary):
         json_predictions = call_do_predictions_from_df(df, model)
         
         df_predictions = pd.read_json(StringIO(json_predictions), orient="records")
                 
-        if is_binary:
-            stats = calculate_binary_statistics(df_predictions, 0.5, tag)
-        else:
-            mean_exp_training = df_predictions["exp"].mean()
-            stats = calculate_continuous_statistics(df_predictions, mean_exp_training, tag)
+        stats = ModelBuilder.statistics(df_predictions, tag, is_binary,
+                                        getattr(model, "num_categories", None))
     
         return df_predictions, stats
     
     @staticmethod
-    def crossvalidate(df_cv_dict, params, embedding, is_binary):
+    def crossvalidate(df_cv_dict, params, embedding, is_binary, num_categories=None):
         logging.info("Start running CV calculations ...")
     
         def _fold_predictions():
@@ -282,6 +289,13 @@ class ModelBuilder:
     
                 df_training = df_cv_dict[i]["train"]
                 df_prediction = df_cv_dict[i]["pred"]
+                if df_training.empty or df_prediction.empty:
+                    raise ValueError(f"CV fold {i} has no training or validation rows in the retained training cohort")
+                if is_binary:
+                    required = set(range(num_categories or 2))
+                    observed = set(pd.to_numeric(df_training.iloc[:, 1], errors="coerce").dropna())
+                    if not required.issubset(observed):
+                        raise ValueError(f"CV fold {i} training data is missing classes {sorted(required - observed)}")
     
                 df_predictions = rmdb.ModelBuilder.build_and_test_model2(
                     df_training.copy(),
@@ -295,16 +309,7 @@ class ModelBuilder:
     
         df_predictions_all = pd.concat(_fold_predictions(), ignore_index=True)
     
-        if is_binary:
-            cv_stats = calculate_binary_statistics(
-                df_predictions_all, 0.5, "_CV_Training"
-            )
-            
-        else:
-            mean_exp_training = df_predictions_all["exp"].mean()
-            cv_stats = calculate_continuous_statistics(
-                df_predictions_all, mean_exp_training, "_CV_Training"
-            )
+        cv_stats = ModelBuilder.statistics(df_predictions_all, "_CV_Training", is_binary, num_categories)
     
         logging.info("Done running CV calculations")
         return df_predictions_all, cv_stats
@@ -329,14 +334,11 @@ class ModelBuilder:
             
         # calculate stats for test set
         
-        if is_binary:
-            test_stats = calculate_binary_statistics(df_predictions_test, 0.5, "_Test")
-            training_stats = calculate_binary_statistics(df_predictions_training, 0.5, "_Training")
-
-        else:
-            mean_exp_training = df_training["Property"].mean()
-            test_stats = calculate_continuous_statistics(df_predictions_test, mean_exp_training, "_Test")        
-            training_stats = calculate_continuous_statistics(df_predictions_training, mean_exp_training, "_Training")
+        categorical = getattr(model, "is_binary", is_binary)
+        categories = getattr(model, "num_categories", None)
+        mean_exp_training = df_training["Property"].mean()
+        test_stats = ModelBuilder.statistics(df_predictions_test, "_Test", categorical, categories, mean_exp_training)
+        training_stats = ModelBuilder.statistics(df_predictions_training, "_Training", categorical, categories, mean_exp_training)
                 
         return df_predictions_training, df_predictions_test, training_stats, test_stats, model
 
@@ -1081,7 +1083,7 @@ class RunDataset(StaticHelpers):
             self.session = session
             return session
     
-    def runAD(self, df_training, df_prediction, params, embedding, df_predictions, ad_measure, stats_dict, is_binary=False, is_external=False):
+    def runAD(self, df_training, df_prediction, params, embedding, df_predictions, ad_measure, stats_dict, is_binary=False, is_external=False, num_categories=None):
         """
         Note: This configuration for runAD should be treated as the preferred run-pattern, and anywhere the AD must be recalculated
         should be done in accordance with this method's call pattern and behavior within this file.
@@ -1128,8 +1130,12 @@ class RunDataset(StaticHelpers):
         if is_binary:
             cutoff = getattr(params, 'cutoff', getattr(params, 'classification_cutoff', 0.5))
 
-            stats_inside = calculate_binary_statistics(df_inside, cutoff=cutoff, tag=tag)
-            stats_outside = calculate_binary_statistics(df_outside, cutoff=cutoff, tag=tag)
+            if num_categories == 3:
+                stats_inside = calculate_ternary_statistics_sklearn(df_inside, tag)
+                stats_outside = calculate_ternary_statistics_sklearn(df_outside, tag)
+            else:
+                stats_inside = calculate_binary_statistics(df_inside, cutoff=cutoff, tag=tag)
+                stats_outside = calculate_binary_statistics(df_outside, cutoff=cutoff, tag=tag)
             
             ba_inside = stats_inside.get(pc.BALANCED_ACCURACY + tag, float('nan'))
             ba_outside = stats_outside.get(pc.BALANCED_ACCURACY + tag, float('nan'))
@@ -1206,7 +1212,8 @@ class RunDataset(StaticHelpers):
             return
 
         s = self.df_training.iloc[:, 1]  # Assuming the second column is the target variable
-        self.is_binary = s.isin([0, 1]).all()
+        self.num_categories = 2 if s.isin([0, 1]).all() else 3 if s.isin([0, 1, 2]).all() else None
+        self.is_binary = self.num_categories is not None
 
     def apply_outlier_filtering(self):
         if getattr(self.params, "outlier_filter_methods", False) and self.params.outlier_filter_methods is not None and len(self.params.outlier_filter_methods) > 0:
@@ -1229,6 +1236,7 @@ class RunDataset(StaticHelpers):
                 esd_alpha=getattr(self.params, "outlier_filter_esd_alpha", 0.05),
                 esd_max_outliers=getattr(self.params, "outlier_filter_esd_max_outliers", 10),
             )
+            self.outlier_report = outlier_report
         
             logging.info(
                 f"Outlier filter removed {len(df_training_before) - len(self.df_training)} rows "
@@ -1241,6 +1249,7 @@ class RunDataset(StaticHelpers):
         if self.cross_validate:
             self.ensure_session()
             self.df_cv_dict = du.get_training_cv_instances(self.session, self.dataset_name, self.descriptor_set_name)
+            self.df_cv_dict = du.filter_training_cv_cohort(self.df_training, self.df_cv_dict)
 
             X, y, self.cv, feature_cols = du.make_cv_for_base_training(self.df_training, self.df_cv_dict, "ID", "Property")
 
@@ -1260,12 +1269,13 @@ class RunDataset(StaticHelpers):
     
     def run_feature_selection(self):
         if self.feature_selection:
-            self.embedding = StaticHelpers.feature_selection(
+            selected = StaticHelpers.feature_selection(
                 self.df_training,
                 self.df_prediction,
                 self.params,
                 self.cv
             )
+            self.embedding = list(selected) if selected is not None else None
 
             if self.qsar_method == "huber":
                 original_feature_count = self.df_training.shape[1] - 2  # adjust if needed for ID/Property columns
@@ -1288,6 +1298,8 @@ class RunDataset(StaticHelpers):
             self.embedding,
             self.is_binary
         )
+        self.is_binary = self.model.is_binary
+        self.num_categories = getattr(self.model, "num_categories", None)
 
     def run_post_build_feature_selection(self):
         if not self.feature_selection and self.fs_previous_embedding and self.embedding is not None and self.qsar_method != 'gcm':
@@ -1295,7 +1307,7 @@ class RunDataset(StaticHelpers):
             logging.info(f"Before FS, previous embedding has {len(self.model.embedding)} descriptors: {self.model.embedding}")
         
             if self.params.run_rfe:
-                run_rfe(self.model, self.df_training, 1, 1)
+                run_rfe(self.model, self.df_training, self.params.n_threads or 1, 1, cv=self.cv)
                 logging.info(f"After RFE, {len(self.model.embedding)} descriptors: {self.model.embedding}")
         
             if self.params.run_sfs:
@@ -1319,7 +1331,7 @@ class RunDataset(StaticHelpers):
             self.df_pred_cv, self.cv_stats = ModelBuilder.crossvalidate(
                 self.df_cv_dict,
                 self.params,
-                self.model.embedding,self.is_binary
+                self.model.embedding,self.is_binary, getattr(self.model, "num_categories", None)
             )
 
     def generate_external_stats(self):
@@ -1343,7 +1355,8 @@ class RunDataset(StaticHelpers):
                     ad_measure,
                     self.stats_dict,
                     is_binary=self.is_binary,
-                    is_external=False
+                    is_external=False,
+                    num_categories=getattr(self.model, "num_categories", None),
                 )
         
             if len(self.ad_measure) > 1:
@@ -1352,7 +1365,8 @@ class RunDataset(StaticHelpers):
                     self.stats_dict,
                     self.ad_measure,
                     is_binary=self.is_binary,
-                    is_external=False
+                    is_external=False,
+                    num_categories=getattr(self.model, "num_categories", None),
                 )
 
             if self.dataset_name_ext is not None:
@@ -1368,7 +1382,8 @@ class RunDataset(StaticHelpers):
                             ad_measure,
                             self.ext_stats_dict,
                             is_binary=self.is_binary,
-                            is_external=True
+                            is_external=True,
+                            num_categories=getattr(self.model, "num_categories", None),
                         )
 
                     if len(self.ad_measure) > 1:
@@ -1377,7 +1392,8 @@ class RunDataset(StaticHelpers):
                             self.ext_stats_dict,
                             self.ad_measure,
                             is_binary=self.is_binary,
-                            is_external=True
+                            is_external=True,
+                            num_categories=getattr(self.model, "num_categories", None),
                         )
 
     def add_cv_info_to_df_training(self):
@@ -1469,6 +1485,7 @@ class RunDataset(StaticHelpers):
         session = self.ensure_session()
         if is_mongo_repository(session):
             self.model._project_data_version = session.version
+            self.model._project_split_revision = getattr(session, "split_revision", None)
         dataset_info = du.get_dataset_details(session, self.dataset_name)
         strategy = dataset_info["dsstox_mapping_strategy"]
         dsstox_mapping_strategy = strategy if isinstance(strategy, dict) else json.loads(strategy)

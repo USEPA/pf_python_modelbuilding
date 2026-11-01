@@ -290,7 +290,7 @@ def _sort_fields(sort):
 class MongoProjectRepository:
     _is_project_repository = True
 
-    def __init__(self, database=None, version=None, client=None, require_verified=True):
+    def __init__(self, database=None, version=None, client=None, require_verified=True, split_revision="active"):
         self._client = client
         if database is None:
             self._client, database = connect_project_mongo()
@@ -310,6 +310,9 @@ class MongoProjectRepository:
             self._tables = {item["table"]: item for item in self._manifest["tables"]}
             self._canonical_ranks = {}
             self._canonical_mapping = None
+            from db.mongo_split_data import resolve_revision
+            selected_split = (os.getenv("PREDICTOR_SPLIT_REVISION") or "active") if split_revision == "active" else split_revision
+            self.split_revision = resolve_revision(database, self.version, selected_split)
         except PyMongoError:
             self.close()
             raise ProjectDataUnavailableError("Permanent Mongo project data is unavailable") from None
@@ -343,7 +346,7 @@ class MongoProjectRepository:
     def get_blob(self, value):
         return decode_value(value, self._read_blob)
 
-    def iter_rows(self, table, filters=None, sort=None):
+    def _iter_source_rows(self, table, filters=None, sort=None):
         validate_table(table)
         if table not in self._tables:
             raise ProjectDataUnavailableError(f"Table {table} is absent from this project data version")
@@ -363,6 +366,17 @@ class MongoProjectRepository:
                     cursor.close()
                 except PyMongoError:
                     pass
+
+    def iter_rows(self, table, filters=None, sort=None):
+        if table == "qsar_datasets.data_points_in_splittings" and self.split_revision is not None:
+            from db.mongo_split_data import effective_rows
+            yield from effective_rows(self, filters=filters, sort=sort)
+        else:
+            yield from self._iter_source_rows(table, filters=filters, sort=sort)
+
+    def with_split_revision(self, revision):
+        """Cheap non-owning view; closing it never closes the caller's client."""
+        return MongoProjectRepository(database=self.database, version=self.version, split_revision=revision)
 
     def rows(self, table, filters=None, sort=None):
         return list(self.iter_rows(table, filters=filters, sort=sort))
@@ -407,13 +421,13 @@ class MongoProjectRepository:
                 self._client = None
 
 
-def get_project_repository(backend=None, version=None):
+def get_project_repository(backend=None, version=None, split_revision="active"):
     backend = (backend or os.getenv("PREDICTOR_DATA_BACKEND", "mongo")).lower()
     if backend in {"postgres", "postgresql", "sql"}:
         return None
     if backend != "mongo":
         raise ValueError("PREDICTOR_DATA_BACKEND must be mongo or postgres")
-    return MongoProjectRepository(version=version)
+    return MongoProjectRepository(version=version, split_revision=split_revision)
 
 
 def is_mongo_repository(obj):

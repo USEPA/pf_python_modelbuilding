@@ -57,8 +57,10 @@ PostgreSQL import.
 New models use `pf_project_models`, `pf_project_model_chunks` and
 `pf_project_counters`. Publication allocates an ID, builds the Excel file, writes
 model/artifact chunks, then makes a complete publication visible. Model snapshots
-carry `_project_data_version` so subsequent reports can load matching source
-records. Prediction and model artifact caches retain their existing collections;
+carry `_project_data_version` and `_project_split_revision` so subsequent reports
+load the same source version and generated assignments used for fitting. Imported
+models always retain the original imported assignments. Published snapshots retain
+the actual fitted training/test/external frames, including outlier filtering. Prediction and model artifact caches retain their existing collections;
 they are derived data and are separate from the permanent source store.
 
 `write_to_db=False` is the training default. It still reads a verified source
@@ -77,6 +79,7 @@ Mongo mode requires no `POSTGRES_*` settings.
 | --- | --- |
 | `PREDICTOR_DATA_BACKEND` | `mongo` by default; `postgres` selects legacy SQL paths |
 | `PREDICTOR_DATA_VERSION` | Optional immutable import version; otherwise use the active version |
+| `PREDICTOR_SPLIT_REVISION` | Optional generated split revision; default `active`, `base` selects imported assignments |
 | `MONGO_HOST`, `MONGO_PORT` | Mongo host(s), default `localhost:27017` |
 | `MONGO_DATABASE` | Database, default `predictor` |
 | `MONGO_USER`, `MONGO_PASSWORD` | Optional authentication; set both together |
@@ -189,13 +192,76 @@ finally:
     repository.close()
 ```
 
+## Generated splitting revisions
+
+`models.db_utilities.splitting_generator_db` accepts a Mongo `repository` and
+supports representative outer splits, inner CV, dry runs, dataset cloning and
+assignment deletion. Splitting IDs are resolved from their names. Generated
+assignments are separate from the verified import, in `pf_project_split_rows`,
+`pf_project_split_revisions` and `pf_project_split_heads`.
+
+A publication validates its dataset/point/splitting scope, stores immutable rows,
+verifies hashes and advances one version-scoped head with compare-and-swap. A
+concurrent stale writer fails without replacing newer assignments. Deletion
+publishes empty groups. The original imported rows and verification hashes never
+change. Repository instances pin the head once; existing readers retain their
+revision. A writing repository advances to its own successful revision.
+
+```python
+from db.project_data_store import get_project_repository
+from models.db_utilities.splitting_generator_db import make_inner_cv_splits
+
+repository = get_project_repository()
+try:
+    summary = make_inner_cv_splits(
+        "<existing dataset name>", "WebTEST-default",
+        n_inner_splits=5, write_to_db=True, repository=repository,
+    )
+finally:
+    repository.close()
+```
+
+## Mongo-only functional regression checks
+
+Install the optional training dependencies from `requirements_app_flask.txt`,
+then run `python scripts/verify_mongo_workflows.py`. It runs each suite in a clean
+process, blocks network access and fails on errors, skipped tests or zero tests.
+No database credentials are required. The fixtures exercise real estimators
+(REG/RF/KNN/XGB), continuous/binary/three-class targets, source CV splits,
+two-stage GA, importance/RFE/SFS, outlier filters, AD/consensus, LOGP enrichment,
+Excel, publication, split revisions and Flask upload/predict/report workflows.
+SQL connection attempt counters also detect exceptions swallowed by legacy code.
+The existing ESD outlier option remains a robust-z proxy; this work does not change
+its statistical definition. CV uses the retained training-row multiset after
+outlier filtering, keeps duplicate IDs in the same held-out fold and rejects
+classification folds missing a target class before fitting.
+
+The production dependency/startup gate remains
+`python regression_tests/run.py > regression-local.xml`.
+Live checks against the selected Mongo import are recorded separately in
+`docs/mongo_validation_20261101.json`; the SQL source is never contacted by those
+checks. Older `tests/test_models_predict.py` cannot run from this checkout because
+its six historical pickle fixtures are absent; the optional runtime-fixture test
+also skips for that reason. The old df_utilities load/prepare/remove suites retain
+10 failures and 3 errors on both the unchanged baseline and this change (outdated
+signatures/defaults and incomplete fixtures). They are recorded as pre-existing,
+not counted as passing checks. Native checks use current imported models and
+bounded real estimators instead.
+
 ## Compatibility and source-specific checks
 
-Raw split-generation/repair scripts and old direct SQL plot/file/statistics
-administration remain legacy utilities. They are not called by the Mongo-backed
-training/reporting pipeline and should be used only with an explicit PostgreSQL
-session. New model publication and Excel/statistics updates use the permanent
-Mongo model store.
+The representative/inner-CV splitting generator, case-study model discovery and
+comparison helpers, public ModelInitializer readers and pickle exports use native
+Mongo access. Both session factories default to a pinned Mongo repository; an
+inherited SQL engine is never reused in Mongo mode. Generic DatabaseUtilities
+reads support Mongo; imported source tables remain immutable. Derived model and
+split changes use their domain-specific publication APIs.
+
+Direct SQL repair scripts and old plot/file/statistics administration remain
+explicit PostgreSQL compatibility utilities, outside the normal training/report
+pipeline. The obsolete ModelToExcelRefactor interface rejects Mongo before any
+SQL access; use models.ModelToExcel for Mongo reports. New model publication and
+Excel/statistics updates use the permanent Mongo model store.
 
 New KOC training automatically matches dataset versions: `KOC v1 modeling` uses
 `KOC v1 external`, and v2 uses `KOC v2 external`. Both training entry points

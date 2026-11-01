@@ -201,7 +201,12 @@ def _inchi_key_from_smiles_cached(smiles_string):
         return None
 
 
-def getEngine():
+def getEngine(backend=None):
+    selected = (backend or os.getenv("PREDICTOR_DATA_BACKEND", "mongo")).lower()
+    if selected == "mongo":
+        return None
+    if selected not in {"postgres", "postgresql", "sql"}:
+        raise ValueError("PREDICTOR_DATA_BACKEND must be mongo or postgres")
     global _engine, _session_factory, SQLAlchemyError
 
     if _engine is None:
@@ -231,12 +236,22 @@ def getEngine():
     return _engine
 
 
-def getSession():
+def getSession(backend=None, repository=None, version=None, split_revision="active"):
+    from db.project_data_store import get_project_repository, is_mongo_repository
+    selected = (backend or os.getenv("PREDICTOR_DATA_BACKEND", "mongo")).lower()
+    if selected == "mongo":
+        if repository is not None:
+            if not is_mongo_repository(repository):
+                raise TypeError("Expected a Mongo project repository")
+            return repository
+        options = {"backend": "mongo", "version": version}
+        if split_revision != "active":
+            options["split_revision"] = split_revision
+        return get_project_repository(**options)
+    if repository is not None:
+        raise ValueError("A Mongo repository cannot use the postgres backend")
     global _session_factory
-
-    if _session_factory is None:
-        getEngine()
-
+    getEngine(backend=selected)
     return _session_factory()
 
 
@@ -267,6 +282,34 @@ def _get_postprocess_predictor():
     if _POSTPROCESS_PREDICTOR is None:
         init_postprocess_predictor()
     return _POSTPROCESS_PREDICTOR
+
+
+
+def _mongo_initializer_reader(function):
+    """Route the public legacy readers using their supplied repository."""
+    from inspect import signature
+    parameters = signature(function)
+    @functools.wraps(function)
+    def reader(*args, **kwargs):
+        from db.project_data_store import is_mongo_repository
+        bound = parameters.bind(*args, **kwargs)
+        bound.apply_defaults()
+        session = bound.arguments.get("session")
+        owned = session is None and os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo"
+        if owned:
+            model = bound.arguments.get("model", bound.arguments.get("m"))
+            session = getSession(version=getattr(model, "_project_data_version", None),
+                                 split_revision=getattr(model, "_project_split_revision", None) if model is not None else "active")
+            bound.arguments["session"] = session
+        if not is_mongo_repository(session):
+            return function(*args, **kwargs)
+        try:
+            from db.mongo_initializer_data import read
+            return read(function.__name__, bound.arguments)
+        finally:
+            if owned:
+                session.close()
+    return reader
 
 
 class ModelInitializer:
@@ -300,6 +343,7 @@ class ModelInitializer:
 
         return model
 
+    @_mongo_initializer_reader
     def get_model_bytes(self, model_id, session):
         """
         This method allows for the fact that model bytes might be stored as separate rows for very large models
@@ -341,6 +385,7 @@ class ModelInitializer:
             logging.exception(f"Failed to read model bytes for model_id={model_id}")
             return None
 
+    @_mongo_initializer_reader
     def get_model_statistics(self, model: Model, session):
 
         sql = text("""
@@ -367,6 +412,7 @@ class ModelInitializer:
         except SQLAlchemyError as ex:
             print("error getting stats for modelId=" + str(model.modelId))
     
+    @_mongo_initializer_reader
     def get_predictions(self, session, model: Model, split_num, fk_splitting_id):
         
         logging.debug("Getting model training/prediction set TSVs")
@@ -393,6 +439,7 @@ class ModelInitializer:
         finally:
             session.close()
 
+    @_mongo_initializer_reader
     def get_cv_predictions(self, session, model: Model):
         sql = text("""
             SELECT dp.canon_qsar_smiles, dp.qsar_property_value, p.qsar_predicted_value, s.id
@@ -416,6 +463,7 @@ class ModelInitializer:
         finally:
             session.close()
 
+    @_mongo_initializer_reader
     def get_external_dataset_name(self, session, model: Model):
         if hasattr(model, "external_dataset_name") and model.external_dataset_name:
             return model.external_dataset_name
@@ -441,6 +489,7 @@ class ModelInitializer:
         finally:
             session.close()
 
+    @_mongo_initializer_reader
     def get_external_dataset_description(self, session, model: Model):
         if hasattr(model, "external_dataset_description") and model.external_dataset_description:
             return model.external_dataset_description
@@ -468,6 +517,7 @@ class ModelInitializer:
         finally:
             session.close()
 
+    @_mongo_initializer_reader
     def get_external_predictions(self, session, model: Model, external_dataset_name: str=None):
 
         logging.debug("Getting model external set TSVs")
@@ -497,6 +547,7 @@ class ModelInitializer:
         finally:
             session.close()
         
+    @_mongo_initializer_reader
     def get_dsstox_records_for_dataset_external(self, session, model: Model, external_dataset_name: str=None):
         try:
             # Get a connection from the session
@@ -537,6 +588,7 @@ class ModelInitializer:
             print(f"Exception occurred: {e}")
             return None
 
+    @_mongo_initializer_reader
     def get_model_details(self, m: Model, session):
         """
         Gets m meta data (except training and test set tsvs).
@@ -681,7 +733,7 @@ class ModelInitializer:
     @timer
     def _init_model_from_postgres(self, model_id):
 
-        session = getSession()
+        session = getSession(backend="postgres")
         try:
             model_bytes = self.get_model_bytes(model_id, session)
 
@@ -752,6 +804,7 @@ class ModelInitializer:
             except Exception:
                 logging.exception(f"Failed to close DB session after initModel(model_id={model_id})")
     
+    @_mongo_initializer_reader
     def getQsarDtxcid(self, qsarSmiles, datasetName, session):
         
         sql = text("""
@@ -774,12 +827,14 @@ class ModelInitializer:
             print(e)
             return None
     
+    @_mongo_initializer_reader
     def getDtxsid(self, dtxcid, session):
         """
         Some of the dsstox records are missing because in dsstox there is no longer a matching dtxsid for given dtxcid
         """
         
-        session = getSession()
+        if session is None:
+            session = getSession(backend="postgres")
         
         sql = text("""
             select dr.dtxsid, dr.preferred_name from qsar_models.dsstox_records dr
@@ -802,6 +857,7 @@ class ModelInitializer:
             traceback.print_exc()
             return None
 
+    @_mongo_initializer_reader
     def get_dsstox_records_for_dataset(self, model: Model, session):
         """
         Gets the dsstox records for the dataset from res_qsar postgreSQL db (could also get from dsstox or a snapshot of dsstox)
@@ -899,6 +955,7 @@ class ModelInitializer:
             return None
 
     @staticmethod
+    @_mongo_initializer_reader
     def get_training_prediction_instances(session, model:Model):
         logging.debug("Getting model training/prediction set TSVs")
 
@@ -973,6 +1030,7 @@ class ModelInitializer:
             pass
     
     @staticmethod
+    @_mongo_initializer_reader
     def get_external_instances(session, model:Model):
         # TODO: Finish implementation
         logging.debug("Getting model external set TSVs")

@@ -68,6 +68,8 @@ def generateEmbedding(model, df_training, df_prediction, fraction_of_max_importa
     #     model.hyperparameter_grid = {
     #         "estimator__max_features": ["sqrt"]}  # just use a single set of hyperparameters to speed up
 
+    if getattr(model, "num_categories", None) == 3:
+        model.is_binary = True
     model.hyperparameters = model.get_single_parameters()
     model.model_obj.set_params(**model.hyperparameters)
 
@@ -145,7 +147,7 @@ def get_important_descriptors(model, n_threads, train_column_names, train_featur
 
     else:
         # Using built in feature importances:
-        feature_importances = model.model_obj.steps[1][1].feature_importances_
+        feature_importances = model.model_obj.named_steps["estimator"].feature_importances_
 
         sorted_idx = feature_importances.argsort()[::-1][::]
         sorted_importances = np.array(feature_importances)[sorted_idx]
@@ -208,7 +210,7 @@ def perform_iterative_recursive_feature_elimination(model, df_training, n_thread
         
     # TODO use scoring function to penalize using more variables like in SFS?
 
-    while True:  # need to get more aggressive (remove 2 at a time) since first RFE didnt remove enough
+    while len(model.embedding) > 1:
         perform_recursive_feature_elimination(model, df_training, n_threads, n_steps, cv)
         
         logging.debug(f"After RFE iteration, {len(model.embedding)}, descriptors: {model.embedding}")
@@ -271,10 +273,13 @@ def perform_recursive_feature_elimination(model, df_training, n_threads, n_steps
     # Define a custom importance getter for models without feature_importances_
     # This will use absolute coefficient values for linear models, or uniform importance for KNN
     def get_feature_importance(est):
+        if hasattr(est, "named_steps"):
+            est = est.named_steps["estimator"]
         if hasattr(est, 'feature_importances_'):
             return est.feature_importances_
         elif hasattr(est, 'coef_'):
-            return np.abs(est.coef_).flatten()
+            coefficients = np.abs(est.coef_)
+            return coefficients.sum(axis=0) if coefficients.ndim > 1 else coefficients
         else:
             # For models without feature importance (KNN), return uniform importance
             # This makes RFECV use cross-validation score to select features
@@ -788,7 +793,7 @@ def perform_iterative_sequential_feature_selection(
             direction=direction,
             scoring=scoring,
             cv=cv, #need fixed cv or will get different cv each iteration
-            n_jobs=-1
+            n_jobs=getattr(model, "n_jobs", None)
         )
         sfs.fit(X, y)
 

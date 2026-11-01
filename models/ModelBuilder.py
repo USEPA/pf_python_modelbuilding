@@ -1211,6 +1211,7 @@ class Model:
 
     def do_predictions(self, df_prediction, return_score=False):
         """Makes predictions using the trained model"""
+        score = None
         # Prepare prediction instances using columns from training data
         pred_ids, pred_labels, pred_features = DFU.prepare_prediction_instances(df_prediction, self.embedding)
 
@@ -1317,7 +1318,12 @@ class Model:
             #TODO make it work 
             
             probs = self.model_obj.predict_proba(model_input)
-            predictions = np.argmax(probs, axis=1)
+            classes = np.asarray(getattr(self.model_obj, "classes_", np.arange(probs.shape[1])))
+            predictions = classes[np.argmax(probs, axis=1)]
+            y_true = pd.to_numeric(pd.Series(pred_labels), errors="coerce")
+            known = y_true.notna()
+            if known.any():
+                score = balanced_accuracy_score(y_true[known].astype(int), np.asarray(predictions)[known])
             # print(predictions)            
         
         elif not self.is_binary:

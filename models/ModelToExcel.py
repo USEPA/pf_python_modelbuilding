@@ -996,7 +996,10 @@ class DataQuerier:
         if repository is None and is_mongo_repository(session):
             repository = session
         if repository is None and session is None and engine is None:
-            repository = get_project_repository(version=getattr(model, "_project_data_version", None))
+            repository_options = {"version": getattr(model, "_project_data_version", None)}
+            if model is not None:
+                repository_options["split_revision"] = getattr(model, "_project_split_revision", None)
+            repository = get_project_repository(**repository_options)
         self.repository = repository
         if is_mongo_repository(repository):
             self.engine = None
@@ -1052,6 +1055,11 @@ class DataQuerier:
         Returns:
             Engine: SQLAlchemy engine configured for PostgreSQL connection.
         """
+        backend = os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower()
+        if backend == "mongo":
+            return None
+        if backend not in {"postgres", "postgresql", "sql"}:
+            raise ValueError("PREDICTOR_DATA_BACKEND must be mongo or postgres")
         connect_url = URL.create(
             # drivername='postgresql+psycopg2',
             # username=os.getenv('DEV_QSAR_USER'),
@@ -1081,6 +1089,11 @@ class DataQuerier:
         Returns:
             Session: SQLAlchemy session object for executing queries.
         """
+        if is_mongo_repository(engine):
+            return engine
+        repository = get_project_repository()
+        if repository is not None:
+            return repository
         if engine is None:
             engine = DataQuerier.getEngine()
         Session = sessionmaker(bind=engine)

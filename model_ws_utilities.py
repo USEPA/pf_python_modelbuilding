@@ -31,6 +31,19 @@ from utils import timer
 from pandas.core.dtypes.common import is_categorical_dtype
 
 
+def get_stored_model(model_id):
+    """Resolve database model IDs and retain locally initialized named models."""
+    if model_id is None:
+        return None
+    if str(model_id).isdecimal():
+        # The initializer handles permanent Mongo storage, the in-process cache,
+        # and explicit source-version pins. Named upload IDs remain local.
+        from model_ws_db_utilities import ModelInitializer
+
+        return ModelInitializer().init_model(str(model_id))
+    return models.get(model_id)
+
+
 def get_model_info(qsar_method):
     """Returns a short, generic description for each QSAR method"""
     qsar_method = qsar_method.lower()
@@ -283,6 +296,13 @@ def instantiateModelForPrediction(qsar_method, is_binary, pmml_file_path, use_sk
 
     if use_sklearn2pmml:
         model.set_model_obj_pmml_for_prediction(qsar_method=qsar_method, pmml_file_path=pmml_file_path)
+        if is_binary and qsar_method == 'rf':
+            # The PMML reader imports ScoreDistribution record counts. Modern
+            # sklearn trees expect class proportions in their stored values.
+            for estimator in model.model_obj.estimators_:
+                values = estimator.tree_.value
+                totals = values.sum(axis=-1, keepdims=True)
+                np.divide(values, totals, out=values, where=totals != 0)
     else:
         model.model_obj = pypmml.Model.fromFile(pmml_file_path)
     t2 = time.time()
@@ -348,7 +368,7 @@ def call_build_embedding_ga(qsar_method, training_tsv, prediction_tsv, remove_lo
 
 
 
-def call_build_embedding_ga_db(df_training, df_prediction, gap, cv = 5):
+def call_build_embedding_ga_db(df_training, df_prediction, gap, cv=None):
     """Loads TSV training data into a pandas DF and calls the appropriate training method"""
         
     df_training = dfu.filter_columns_in_both_sets(df_training, df_prediction)
@@ -365,7 +385,7 @@ def call_build_embedding_ga_db(df_training, df_prediction, gap, cv = 5):
     # print(go.NUM_GENERATIONS)
                 
     # descriptor_names = go2.runGA(df_training=df_training, model=model, params=gap)
-    descriptor_names = go2.runGA_2_stage(df_training=df_training, model=model, params=gap)
+    descriptor_names = list(go2.runGA_2_stage(df_training=df_training, model=model, params=gap, cv=cv))
     
     model.embedding = descriptor_names
     
@@ -375,12 +395,12 @@ def call_build_embedding_ga_db(df_training, df_prediction, gap, cv = 5):
     from models.EmbeddingFromImportance import perform_iterative_sequential_feature_selection as run_sfs_it
 
     if gap.run_rfe:
-        run_rfe_it(model,df_training,gap.n_threads, n_steps=1, cv=cv)
+        run_rfe_it(model,df_training,gap.n_threads, n_steps=1, cv=5 if cv is None else cv)
         logging.info(f"embedding after iterative RFE ({len(model.embedding)} descriptors): {model.embedding}")
 
 
     if gap.run_sfs:
-        run_sfs_it(model=model, df_training=df_training, cv=cv, descriptor_coefficient=gap.descriptor_coefficient, alpha=gap.alpha)
+        run_sfs_it(model=model, df_training=df_training, cv=5 if cv is None else cv, descriptor_coefficient=gap.descriptor_coefficient, alpha=gap.alpha)
         logging.info(f"embedding after SFS ({len(model.embedding)} descriptors): {model.embedding}")
 
 
@@ -395,7 +415,8 @@ def call_build_embedding_ga_db(df_training, df_prediction, gap, cv = 5):
 
 def call_build_embedding_importance(qsar_method, training_tsv, prediction_tsv, remove_log_p_descriptors, n_threads,
                                     num_generations, use_permutative, run_rfe, fraction_of_max_importance,
-                                    min_descriptor_count, max_descriptor_count, use_wards):
+                                    min_descriptor_count, max_descriptor_count, use_wards,
+                                    remove_fragment_descriptors=False, remove_acnt_descriptors=False):
     """Generates importance based embedding"""
 
     df_training = dfu.load_df(training_tsv)
@@ -404,9 +425,17 @@ def call_build_embedding_importance(qsar_method, training_tsv, prediction_tsv, r
     logging.debug('in call_build_embedding_importance, df_prediction.shape',df_prediction.shape)
     
     
-    return call_build_embedding_importance_from_df(qsar_method, df_training, df_prediction, remove_log_p_descriptors, n_threads,
-                                    num_generations, use_permutative, run_rfe, fraction_of_max_importance,
-                                    min_descriptor_count, max_descriptor_count, use_wards)
+    return call_build_embedding_importance_from_df(
+        qsar_method=qsar_method, df_training=df_training, df_prediction=df_prediction,
+        remove_log_p_descriptors=remove_log_p_descriptors,
+        remove_fragment_descriptors=remove_fragment_descriptors,
+        remove_acnt_descriptors=remove_acnt_descriptors,
+        n_threads=n_threads, num_generations=num_generations,
+        use_permutative=use_permutative, run_rfe=run_rfe,
+        fraction_of_max_importance=fraction_of_max_importance,
+        min_descriptor_count=min_descriptor_count, max_descriptor_count=max_descriptor_count,
+        use_wards=use_wards,
+    )
 
 
 

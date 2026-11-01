@@ -206,7 +206,7 @@ def predictDB(model_id, smiles=None, identifier=None, report_format='json'):
 
 
 def experimentalDB(identifier, report_format='json'):
-    """Gets experimental data from res_qsar postgres db"""
+    """Gets experimental data from the configured project repository"""
     return make_experimental_db_response(identifier, report_format) 
     
 

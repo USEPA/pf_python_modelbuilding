@@ -409,6 +409,47 @@ def get_training_cv_instances(session, dataset_name, descriptor_set_name):
 
 from sklearn.model_selection import PredefinedSplit
 
+
+def filter_training_cv_cohort(df_training_base, folds, id_col="ID", y_col="Property"):
+    """Retain the exact main-training row multiset in every original CV subset.
+
+    Shared descriptors distinguish rows with the same chemical ID/target. Each
+    fold keeps its original ordering and may use a retained row only as often as
+    it occurs in the filtered base cohort. No chemical normalization is applied.
+    """
+    from collections import Counter
+    required = {id_col, y_col}
+    if not required.issubset(df_training_base.columns):
+        raise ValueError("Training cohort must contain identifier and target columns")
+    missing = object()
+
+    def row_keys(frame, columns):
+        for row in frame[columns].itertuples(index=False, name=None):
+            values = []
+            for value in row:
+                absent = pd.isna(value)
+                values.append(missing if isinstance(absent, (bool, np.bool_)) and absent else value)
+            yield tuple(values)
+
+    result = {}
+    for fold_id, fold in folds.items():
+        retained = dict(fold)
+        for subset in ("train", "pred"):
+            frame = fold.get(subset)
+            if frame is None or not required.issubset(frame.columns):
+                raise ValueError("CV subsets must contain identifier and target columns")
+            columns = [column for column in df_training_base.columns if column in frame.columns]
+            available = Counter(row_keys(df_training_base, columns))
+            mask = []
+            for key in row_keys(frame, columns):
+                keep = available[key] > 0
+                mask.append(keep)
+                if keep:
+                    available[key] -= 1
+            retained[subset] = frame.loc[mask].copy()
+        result[fold_id] = retained
+    return result
+
 def make_cv_for_base_training(df_training_base, folds, id_col="ID", y_col="Property"):
     """
     Build a PredefinedSplit CV for scikit-learn that:
@@ -460,14 +501,9 @@ def make_cv_for_base_training(df_training_base, folds, id_col="ID", y_col="Prope
     # Build test_fold array aligned to df rows:
     #  - value = fold_id (0..K-1) if row is in that fold's test set,
     #  - value = -1 if the row never appears as test in any CV fold (always-train row).
-    test_fold = np.full(len(df), -1, dtype=int)
-    missing_from_all_folds = 0
-
-    id_to_index = {idv: idx for idx, idv in enumerate(df[id_col].tolist())}
-    for _id, fold_id in id_to_fold.items():
-        idx = id_to_index.get(_id)
-        if idx is not None:
-            test_fold[idx] = fold_id
+    # Every copy of one identifier belongs to the same validation fold. Assigning
+    # only its last row would leave earlier copies in every training partition.
+    test_fold = np.asarray([id_to_fold.get(identifier, -1) for identifier in df[id_col]], dtype=int)
 
     # Report any base training IDs missing from all CV test sets
     missing_from_all_folds = int((test_fold == -1).sum())

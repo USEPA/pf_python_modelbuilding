@@ -1015,7 +1015,9 @@ class ModelBuilder:
         # mean_exp_training = df_predictions["exp"].mean()
         # stats = calculate_continuous_statistics(df_predictions, mean_exp_training, tag)
         
-        if is_binary:
+        if getattr(model, "num_categories", None) == 3:
+            stats = calculate_ternary_statistics_sklearn(df_predictions, tag)
+        elif is_binary:
             stats = calculate_binary_statistics_sklearn(df_predictions, 0.5, tag)
         else:
             mean_exp_training = df_predictions["exp"].mean()
@@ -1035,6 +1037,13 @@ class ModelBuilder:
     
                 df_training = df_cv_dict[i]["train"]
                 df_prediction = df_cv_dict[i]["pred"]
+                if df_training.empty or df_prediction.empty:
+                    raise ValueError(f"CV fold {i} has no training or validation rows in the retained training cohort")
+                if is_binary:
+                    required = set(range(num_categories or 2))
+                    observed = set(pd.to_numeric(df_training.iloc[:, 1], errors="coerce").dropna())
+                    if not required.issubset(observed):
+                        raise ValueError(f"CV fold {i} training data is missing classes {sorted(required - observed)}")
     
                 df_predictions = ModelBuilder.build_and_test_model2(
                     df_training.copy(),
@@ -2328,6 +2337,7 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
         
         if cross_validate:  # TODO we should probably always run these calculations
             df_cv_dict = du.get_training_cv_instances(session, dataset_name, descriptor_set_name)
+            df_cv_dict = du.filter_training_cv_cohort(df_training, df_cv_dict)
             X, y, cv, feature_cols = du.make_cv_for_base_training(df_training, df_cv_dict, "ID", "Property")  # get cv for use in RFE and SFS so that will use CV folds as the final stat reported as RMSE_CV_TRAINING
 
         # --- XGB feature-name sanitization ---
@@ -2410,7 +2420,7 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
             logging.info(f"Before FS, previous embedding has {len(model.embedding)} descriptors: {model.embedding}")
             
             if params.run_rfe:
-                run_rfe(model, df_training, 1, 1)
+                run_rfe(model, df_training, 1, 1, cv=cv)
                 logging.info(f"After RFE, {len(model.embedding)} descriptors: {model.embedding}")
                 
             if params.run_sfs:
@@ -2458,7 +2468,7 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
                 df_pred_test = runAD(df_training, df_prediction, params, model.embedding, df_pred_test, ad_measure, stats_dict, is_binary=model.is_binary, num_categories=model.num_categories, is_external=False)
     
             if len(ad_measure) > 1:
-                adu.generate_consensus_ad(df_pred_test, stats_dict, ad_measure_model, is_binary=is_binary, is_external=False)
+                adu.generate_consensus_ad(df_pred_test, stats_dict, ad_measure_model, is_binary=model.is_binary, num_categories=getattr(model, "num_categories", None), is_external=False)
     
             # print(json.dumps(stats_dict,indent=4))
 
@@ -2475,10 +2485,10 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
         if dataset_name_ext is not None:
             if run_AD:
                 for ad_measure in ad_measures:
-                    df_pred_ext = runAD(df_training, df_prediction_ext, params, model.embedding, df_pred_ext, ad_measure, ext_stats_dict, is_binary=is_binary, is_external=True)
+                    df_pred_ext = runAD(df_training, df_prediction_ext, params, model.embedding, df_pred_ext, ad_measure, ext_stats_dict, is_binary=model.is_binary, num_categories=getattr(model, "num_categories", None), is_external=True)
         
                 if len(ad_measure) > 1:
-                    adu.generate_consensus_ad(df_pred_ext, ext_stats_dict, ad_measure_model, is_binary=is_binary, is_external=True)
+                    adu.generate_consensus_ad(df_pred_ext, ext_stats_dict, ad_measure_model, is_binary=model.is_binary, num_categories=getattr(model, "num_categories", None), is_external=True)
 
         # if qsar_method == "xgb" and xgb_feature_name_map is not None:
         #     restore_map = {safe: original for safe, original in xgb_feature_name_map.items()}
@@ -2526,6 +2536,7 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
         session = ensure_session(session)
         if is_mongo_repository(session):
             model._project_data_version = session.version
+            model._project_split_revision = getattr(session, "split_revision", None)
         dataset_info = du.get_dataset_details(session, dataset_name)
         strategy = dataset_info["dsstox_mapping_strategy"]
         dsstox_mapping_strategy = strategy if isinstance(strategy, dict) else json.loads(strategy)
@@ -2860,6 +2871,7 @@ def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction
         
         if cross_validate:  # TODO we should probably always run these calculations
             df_cv_dict = du.get_training_cv_instances(session, dataset_name, descriptor_set_name)
+            df_cv_dict = du.filter_training_cv_cohort(df_training, df_cv_dict)
             X, y, cv, feature_cols = du.make_cv_for_base_training(df_training, df_cv_dict, "ID", "Property")  # get cv for use in RFE and SFS so that will use CV folds as the final stat reported as RMSE_CV_TRAINING
         else:
             cv=5
@@ -2886,7 +2898,7 @@ def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction
             logging.info(f"Before FS, previous embedding has {len(model.embedding)} descriptors: {model.embedding}")
             
             if params.run_rfe:
-                run_rfe(model, df_training, 1, 1)
+                run_rfe(model, df_training, 1, 1, cv=cv)
                 logging.info(f"After RFE, {len(model.embedding)} descriptors: {model.embedding}")
                 
             if params.run_sfs:
@@ -2920,10 +2932,10 @@ def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction
         stats_dict = {}
         if run_AD:
             for ad_measure in ad_measures:
-                df_pred_test = runAD(df_training, df_prediction, params, model.embedding, df_pred_test, ad_measure, stats_dict, is_binary=is_binary, is_external=False)
+                df_pred_test = runAD(df_training, df_prediction, params, model.embedding, df_pred_test, ad_measure, stats_dict, is_binary=model.is_binary, num_categories=getattr(model, "num_categories", None), is_external=False)
     
             if len(ad_measure) > 1:
-                adu.generate_consensus_ad(df_pred_test, stats_dict, ad_measure_model, is_binary=is_binary, is_external=False)
+                adu.generate_consensus_ad(df_pred_test, stats_dict, ad_measure_model, is_binary=model.is_binary, num_categories=getattr(model, "num_categories", None), is_external=False)
     
             # print(json.dumps(stats_dict,indent=4))
 
@@ -2949,10 +2961,10 @@ def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction
 
             if run_AD:
                 for ad_measure in ad_measures:
-                    df_pred_ext = runAD(df_training, df_prediction_ext, params, model.embedding, df_pred_ext, ad_measure, ext_stats_dict, is_binary=is_binary, is_external=True)
+                    df_pred_ext = runAD(df_training, df_prediction_ext, params, model.embedding, df_pred_ext, ad_measure, ext_stats_dict, is_binary=model.is_binary, num_categories=getattr(model, "num_categories", None), is_external=True)
         
                 if len(ad_measure) > 1:
-                    adu.generate_consensus_ad(df_pred_ext, ext_stats_dict, ad_measure_model, is_binary=is_binary, is_external=True)
+                    adu.generate_consensus_ad(df_pred_ext, ext_stats_dict, ad_measure_model, is_binary=model.is_binary, num_categories=getattr(model, "num_categories", None), is_external=True)
         
         if cross_validate:
             
