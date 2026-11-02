@@ -122,8 +122,16 @@ class MongoRuntimeFallbackTests(unittest.TestCase):
 
     def test_pin_predictions_do_not_read_or_write_unversioned_prediction_cache(self):
         predictor = service.ModelPredictor()
-        stale = {"chemicalIdentifiers": {"smiles": "C"}, "modelResults": {"prediction": 111.0}}
-        generated = {"chemicalIdentifiers": {"smiles": "C"}, "modelResults": {"prediction": 2.0}}
+        generated = {
+            "chemicalIdentifiers": {"smiles": "CC", "canonicalSmiles": "CC"},
+            "modelResults": {"predictionValueUnitsModel": 2.0, "predictionValueUnitsDisplay": 2.0,
+                             "unitsModel": "u", "unitsDisplay": "u", "predictionError": None,
+                             "adEstimates": [{"AD": True}]},
+            "neighborResultsTraining": {"neighbors": [{"exp": 1.0, "pred": 1.0, "distance": 0.0}], "MAE": 0.0},
+            "neighborResultsPrediction": {"neighbors": [{"exp": 1.0, "pred": 1.0, "distance": 0.0}], "MAE": 0.0},
+        }
+        stale = copy.deepcopy(generated)
+        stale["modelResults"].update(predictionValueUnitsModel=111.0, predictionValueUnitsDisplay=111.0)
         with patch.dict(os.environ, {"PREDICTOR_DATA_VERSION": "source-v2"}), patch.object(
             predictor, "_build_prediction_cache_key", return_value="INCHI-501"
         ), patch.object(predictor, "_build_prediction_cache_lookup_keys", return_value=["INCHI-501"]), patch.object(
@@ -135,8 +143,8 @@ class MongoRuntimeFallbackTests(unittest.TestCase):
         ), patch.object(predictor, "_standardize_smiles_batch", return_value=[{}]), patch.object(
             predictor, "_predict_model_smiles_batch_from_standardized_results", return_value=[generated]
         ):
-            result = predictor._predict_from_db_batch(501, ["C"], include_model_details=False)
-        self.assertEqual(result[0]["modelResults"]["prediction"], 2.0)
+            result = predictor._predict_from_db_batch(501, ["CC"], include_model_details=False)
+        self.assertEqual(result[0]["modelResults"]["predictionValueUnitsModel"], 2.0)
         read_predictions.assert_not_called()
         write_predictions.assert_not_called()
 

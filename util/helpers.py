@@ -563,9 +563,13 @@ def make_predictdb_post_response(body):
                 status_code=500,
             )
 
+    batch_status_code = 200
     try:
         batch_model_details, model_details_error = predictor.get_model_details_dict_for_model_id(model_id)
         if model_details_error:
+            # Missing models invalidate the whole request. Chemical failures on
+            # an existing model remain ordinary per-item results (HTTP 200).
+            batch_status_code = 400
             logging.warning(
                 "Failed to prefetch batch modelDetails for model_id=%s: %s",
                 model_id,
@@ -580,7 +584,10 @@ def make_predictdb_post_response(body):
         for idx in index_map[smiles]:
             model_results[idx] = _attach_request_id_to_prediction(prediction, request_ids[idx])
 
-    return _json_response(build_predictdb_post_payload(model_results, model_details=batch_model_details))
+    return _json_response(
+        build_predictdb_post_payload(model_results, model_details=batch_model_details),
+        status_code=batch_status_code,
+    )
 
 
 def make_predictdb_response(model_id, smiles=None, identifier=None, report_format="json"):

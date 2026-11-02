@@ -1,0 +1,23 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: predictor-models-experimental
+  namespace: models-dev
+  annotations:
+    konghq.com/preserve-host: "true"
+    konghq.com/strip-path: "false"
+    konghq.com/regex-priority: "200"
+spec:
+  ingressClassName: kong
+  rules:
+    - host: cim-dev.sciencedataexperts.com
+      http:
+        paths:
+          # Keep the legacy service path and query string intact.
+          - path: /~/api/experimental/?$
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: predictor-models
+                port:
+                  number: 8080

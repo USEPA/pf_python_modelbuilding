@@ -167,7 +167,7 @@ paths:
         '503':
           description: Model storage is unavailable or the stored model artifact cannot be restored. Retry after service recovery.
 
-  /api/experimental:
+  /api/predictor_models/experimental:
     get:
       summary: Retrieve experimental database results
       description: Returns experimental database data for a given identifier in JSON or HTML format.
@@ -196,13 +196,9 @@ paths:
             application/json:
               schema:
                 type: object
-                properties:
-                  json:
-                    type: string
-                  html:
-                    type: string
-                  data:
-                    type: object
+                description: Experimental properties grouped by DTXSID.
+                additionalProperties:
+                  type: object
             text/html:
               schema:
                 type: string
@@ -212,6 +208,39 @@ paths:
           description: Identifier not found
         '500':
           description: Server error
+        '503':
+          description: Experimental data storage is temporarily unavailable.
+
+  /api/experimental:
+    get:
+      summary: Retrieve experimental database results (legacy service route)
+      description: Use /api/predictor_models/experimental through the public gateway.
+      operationId: app.experimentalDB_legacy
+      deprecated: true
+      parameters:
+        - name: identifier
+          in: query
+          required: true
+          schema:
+            type: string
+          example: benzene
+        - name: report_format
+          in: query
+          schema:
+            type: string
+            enum: [json, html]
+            default: json
+      responses:
+        '200':
+          description: Experimental data in JSON or HTML format.
+        '400':
+          description: Invalid request
+        '404':
+          description: Identifier not found
+        '500':
+          description: Server error
+        '503':
+          description: Experimental data storage is temporarily unavailable.
 
 components:
   schemas:

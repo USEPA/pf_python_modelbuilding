@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from util import predict_constants as pc
@@ -59,21 +60,32 @@ def normalize_log_koc_prediction(prediction: Any, model_id: Any = None):
         return prediction
 
     normalized_results = dict(model_results)
-    normalized_results.setdefault(
-        "experimentalValueUnitsLinear",
-        normalized_results.get("experimentalValueUnitsDisplay"),
-    )
+    previous_display_units = normalized_results.get("unitsDisplay")
+    for model_field, display_field, linear_field in (
+        ("experimentalValueUnitsModel", "experimentalValueUnitsDisplay", "experimentalValueUnitsLinear"),
+        ("predictionValueUnitsModel", "predictionValueUnitsDisplay", "predictionValueUnitsLinear"),
+    ):
+        if normalized_results.get(linear_field) is not None:
+            continue
+        linear = None
+        if previous_display_units == pc.L_KG:
+            # Legacy displays already contain the linear quantity. A display in
+            # logarithmic/unknown units cannot be relabeled as a linear value.
+            linear = normalized_results.get(display_field)
+        elif normalized_results.get("unitsModel") == pc.LOG_L_KG:
+            value = normalized_results.get(model_field)
+            try:
+                if not isinstance(value, bool) and math.isfinite(value):
+                    linear = math.pow(10, value)
+            except (ArithmeticError, TypeError, ValueError):
+                pass
+        normalized_results[linear_field] = linear
     normalized_results["experimentalValueUnitsDisplay"] = normalized_results.get(
         "experimentalValueUnitsModel"
-    )
-    normalized_results.setdefault(
-        "predictionValueUnitsLinear",
-        normalized_results.get("predictionValueUnitsDisplay"),
     )
     normalized_results["predictionValueUnitsDisplay"] = normalized_results.get(
         "predictionValueUnitsModel"
     )
-    previous_display_units = normalized_results.get("unitsDisplay")
     normalized_results.setdefault(
         "unitsLinear",
         previous_display_units

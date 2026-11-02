@@ -204,6 +204,45 @@ def get_model_bytes(repo, model_id):
 
 
 @_guard_mongo_errors
+def get_model_descriptor_service(repo, model_id):
+    """Resolve the descriptor policy from metadata, without loading an estimator."""
+    publication = _publication(repo, model_id)
+    row = publication if publication is not None else repo.one("qsar_models.models", {"id": int(model_id)})
+    descriptor_set = (row or {}).get("descriptor_set_name")
+    if not descriptor_set:
+        return None
+    descriptor = repo.one("qsar_descriptors.descriptor_sets", {"name": descriptor_set}) or {}
+    return descriptor.get("descriptor_service")
+
+
+@_guard_mongo_errors
+def available_model_file_types(repo, model_id):
+    """Read artifact metadata without loading model snapshots or file blobs."""
+    publication = _publication(repo, model_id)
+    result = {int(key) for key, reference in (publication or {}).get("files", {}).items()
+              if isinstance(reference, dict) and reference.get("length", 0) > 0}
+    table = "qsar_models.model_files"
+    if hasattr(repo, "_tables"):
+        if table not in repo._tables:
+            return result
+        from db.project_data_store import table_collection_name
+        cursor = repo.database[table_collection_name(table)].find(
+            {"version": repo.version, "row.fk_model_id": int(model_id), "row.file": {"$ne": None}},
+            {"_id": 0, "row.fk_file_type_id": 1},
+        )
+        try:
+            result.update(int(document["row"]["fk_file_type_id"]) for document in cursor)
+        finally:
+            if hasattr(cursor, "close"):
+                cursor.close()
+    else:
+        # In-memory repository implementations need no binary projection.
+        result.update(int(row["fk_file_type_id"]) for row in repo.rows(table, {"fk_model_id": int(model_id)})
+                      if row.get("file"))
+    return result
+
+
+@_guard_mongo_errors
 def load_model_file(repo, model_id, type_id):
     publication = _publication(repo, model_id)
     reference = publication.get("files", {}).get(str(int(type_id))) if publication else None

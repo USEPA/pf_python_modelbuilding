@@ -8,6 +8,7 @@ import pandas as pd
 
 import model_ws_db_utilities as runtime
 from db.project_data_store import ProjectDataUnavailableError
+from util import predict_constants as pc
 
 
 MODEL_ID = 1066
@@ -21,6 +22,8 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
             "modelId": MODEL_ID,
             "modelMethod": "rf_1",
             "propertyIsBinary": True,
+            "propertyName": pc.RBIODEG, "unitsModel": pc.BINARY, "unitsDisplay": pc.BINARY,
+            "descriptorService": "webtest",
             "performance": {
                 "train": {"MAE": 0.0},
                 "fiveFoldICV": {"MAE": 0.3},
@@ -32,6 +35,7 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
         self.details_store = {"payload": copy.deepcopy(self.original_details), "version": 0}
         self.model = SimpleNamespace(
             modelId=str(MODEL_ID), is_binary=True, num_categories=2,
+            propertyName=pc.RBIODEG, unitsModel=pc.BINARY, unitsDisplay=pc.BINARY, descriptorService="webtest",
             num_training=4, num_prediction=4,
             df_training=pd.DataFrame({"ID": list("abcd"), "Property": [0, 0, 1, 1]}),
             df_prediction=pd.DataFrame({"ID": list("efgh"), "Property": [0, 0, 1, 1]}),
@@ -144,7 +148,9 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
     def _prediction(smiles, value=0.25):
         return {
             "chemicalIdentifiers": {"smiles": smiles, "name": f"Cached {smiles}"},
-            "modelResults": {"predictionValueUnitsModel": value, "adEstimates": [{"AD": True}]},
+            "modelResults": {"predictionValueUnitsModel": value, "predictionValueUnitsDisplay": value,
+                             "unitsModel": pc.BINARY, "unitsDisplay": pc.BINARY,
+                             "predictionError": None, "adEstimates": [{"AD": True}]},
             "neighborResultsTraining": {
                 "set": "Training", "MAE": 0.0, "BA": 0.0,
                 "neighbors": [{"exp": 0, "pred": 0.1}, {"exp": 1, "pred": 0.9}],
@@ -168,13 +174,13 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
         return details
 
     def test_all_hit_batch_enriches_once_preserving_order_duplicates_and_existing_zero(self):
-        original_a = self._prediction("A")
-        original_b = self._prediction("B", value=0.75)
-        self.records = {"A-1066": copy.deepcopy(original_a), "B-1066": copy.deepcopy(original_b)}
+        original_a = self._prediction("CC")
+        original_b = self._prediction("CCO", value=0.75)
+        self.records = {"CC-1066": copy.deepcopy(original_a), "CCO-1066": copy.deepcopy(original_b)}
 
-        output = self.predictor._predict_from_db_batch(MODEL_ID, ["B", "A", "B"])
+        output = self.predictor._predict_from_db_batch(MODEL_ID, ["CCO", "CC", "CCO"])
 
-        self.assertEqual([row["chemicalIdentifiers"]["smiles"] for row in output], ["B", "A", "B"])
+        self.assertEqual([row["chemicalIdentifiers"]["smiles"] for row in output], ["CCO", "CC", "CCO"])
         self.assertEqual([row["modelResults"]["predictionValueUnitsModel"] for row in output], [0.75, 0.25, 0.75])
         for row in output:
             self.assertEqual(row["modelResults"]["adEstimates"], [{"AD": True}])
@@ -184,7 +190,7 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
             self.assertEqual(row["neighborResultsTraining"]["SN"], 1.0)
             self.assertEqual(row["neighborResultsTraining"]["SP"], 1.0)
             self.assertEqual(row["neighborResultsPrediction"]["BA"], 0.0)
-        self.assertEqual({key for key, _, _ in self.prediction_writes}, {"A-1066", "B-1066"})
+        self.assertEqual({key for key, _, _ in self.prediction_writes}, {"CC-1066", "CCO-1066"})
         self.assertEqual(len(self.prediction_writes), 2)
         self.update_details.assert_called_once()
         self.read_snapshot.assert_called_once()
@@ -193,11 +199,11 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
         self.assertNotIn("SN", original_a["neighborResultsTraining"])
 
     def test_repeated_hit_reads_persisted_enrichment_without_reloading_or_rewriting(self):
-        self.records = {"A-1066": self._prediction("A")}
+        self.records = {"CC-1066": self._prediction("CC")}
 
-        first = self.predictor._predict_from_db_batch(MODEL_ID, ["A"])
+        first = self.predictor._predict_from_db_batch(MODEL_ID, ["CC"])
         writes = len(self.prediction_writes)
-        second = self.predictor._predict_from_db_batch(MODEL_ID, ["A"])
+        second = self.predictor._predict_from_db_batch(MODEL_ID, ["CC"])
 
         self.assertEqual(second, first)
         self.assertEqual(len(self.prediction_writes), writes)
@@ -225,10 +231,10 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
     def test_absent_metadata_document_is_rebuilt_and_persisted_without_prediction_workflow(self):
         self.details_store = {"payload": None, "version": 0}
         self.model._model_details_cache = {"file_api": FILE_API, "payload": copy.deepcopy(self.original_details)}
-        self.records = {"A-1066": self._prediction("A")}
+        self.records = {"CC-1066": self._prediction("CC")}
 
-        first = self.predictor._predict_from_db_batch(MODEL_ID, ["A"])
-        second = self.predictor._predict_from_db_batch(MODEL_ID, ["A"])
+        first = self.predictor._predict_from_db_batch(MODEL_ID, ["CC"])
+        second = self.predictor._predict_from_db_batch(MODEL_ID, ["CC"])
 
         self.assertEqual(first, second)
         self.assertEqual(first[0]["modelDetails"]["performance"]["train"]["N"], 4)
@@ -243,11 +249,11 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
 
     def test_absent_metadata_and_unavailable_snapshot_still_return_cached_prediction(self):
         self.details_store = {"payload": None, "version": 0}
-        self.records = {"A-1066": self._prediction("A")}
+        self.records = {"CC-1066": self._prediction("CC")}
         self.read_snapshot.side_effect = runtime.model_cache.ModelArtifactCacheUnavailableError("offline")
         with patch.object(runtime.time, "monotonic", return_value=100.0):
-            first = self.predictor._predict_from_db_batch(MODEL_ID, ["A"])
-            second = self.predictor._predict_from_db_batch(MODEL_ID, ["A"])
+            first = self.predictor._predict_from_db_batch(MODEL_ID, ["CC"])
+            second = self.predictor._predict_from_db_batch(MODEL_ID, ["CC"])
 
         self.assertEqual(first, second)
         self.assertEqual(first[0]["modelResults"]["predictionValueUnitsModel"], 0.25)
@@ -263,17 +269,17 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
         embedded = copy.deepcopy(self._set_current_details())
         embedded["legacyOnly"] = {"retain": "yes"}
         self.details_store = {"payload": None, "version": 0}
-        prediction = self._prediction("A")
+        prediction = self._prediction("CC")
         prediction["modelDetails"] = copy.deepcopy(embedded)
-        self.records = {"A-1066": prediction}
+        self.records = {"CC-1066": prediction}
         self.read_snapshot.side_effect = runtime.model_cache.ModelArtifactCacheUnavailableError("offline")
 
-        result = self.predictor._predict_from_db_batch(MODEL_ID, ["A"])
+        result = self.predictor._predict_from_db_batch(MODEL_ID, ["CC"])
 
         self.assertEqual(result[0]["modelDetails"], embedded)
         self.assertEqual(result[0]["modelResults"]["predictionValueUnitsModel"], 0.25)
         self.assertEqual(result[0]["neighborResultsTraining"]["SN"], 1.0)
-        self.assertEqual(self.records["A-1066"]["modelDetails"], embedded)
+        self.assertEqual(self.records["CC-1066"]["modelDetails"], embedded)
         self.assertNotIn("error", result[0])
         self.create_details.assert_not_called()
         self.update_details.assert_not_called()
@@ -343,10 +349,10 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
                 self.assertEqual(self.read_snapshot.call_count, 2)
 
     def test_unknown_category_count_defers_neighbor_metrics_until_model_type_is_known(self):
-        self.records = {"A-1066": self._prediction("A")}
+        self.records = {"CC-1066": self._prediction("CC")}
         # This subset cannot establish whether the full model has two or three
         # classes; cached ternary predictions are class labels, not probabilities.
-        self.records["A-1066"]["neighborResultsTraining"]["neighbors"] = [
+        self.records["CC-1066"]["neighborResultsTraining"]["neighbors"] = [
             {"exp": 0, "pred": 0}, {"exp": 1, "pred": 1},
         ]
         self.read_snapshot.return_value = SimpleNamespace(
@@ -355,7 +361,7 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
             df_prediction=None, modelStatistics={},
         )
         with patch.object(runtime.time, "monotonic", return_value=100.0):
-            unknown = self.predictor._predict_from_db_batch(MODEL_ID, ["A"])
+            unknown = self.predictor._predict_from_db_batch(MODEL_ID, ["CC"])
         self.assertNotIn("SN", unknown[0]["neighborResultsTraining"])
         self.assertNotIn("RECALL_CLASS_0", unknown[0]["neighborResultsTraining"])
         self.write_predictions.assert_not_called()
@@ -367,7 +373,7 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
                 self.model.modelStatistics[f"RECALL_CLASS_{category}{tag}"] = 1.0
         self.read_snapshot.return_value = self.model
         with patch.object(runtime.time, "monotonic", return_value=100000.0):
-            known = self.predictor._predict_from_db_batch(MODEL_ID, ["A"])
+            known = self.predictor._predict_from_db_batch(MODEL_ID, ["CC"])
         report = known[0]["neighborResultsTraining"]
         self.assertEqual(known[0]["modelDetails"]["numCategories"], 3)
         self.assertEqual(report["RECALL_CLASS_0"], 1.0)
@@ -397,10 +403,10 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
         self.write_details.assert_not_called()
 
     def test_unavailable_snapshot_does_not_turn_cached_prediction_into_error(self):
-        self.records = {"A-1066": self._prediction("A")}
+        self.records = {"CC-1066": self._prediction("CC")}
         self.read_snapshot.side_effect = runtime.model_cache.ModelArtifactCacheUnavailableError("offline")
 
-        output = self.predictor._predict_from_db_batch(MODEL_ID, ["A"])
+        output = self.predictor._predict_from_db_batch(MODEL_ID, ["CC"])
 
         self.assertEqual(output[0]["modelResults"]["predictionValueUnitsModel"], 0.25)
         self.assertNotIn("error", output[0])
@@ -517,9 +523,9 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
 
     def test_metadata_omission_does_not_disable_neighbor_enrichment(self):
         self._set_current_details()
-        self.records = {"A-1066": self._prediction("A")}
+        self.records = {"CC-1066": self._prediction("CC")}
 
-        result = self.predictor._predict_from_db_batch(MODEL_ID, ["A"], include_model_details=False)
+        result = self.predictor._predict_from_db_batch(MODEL_ID, ["CC"], include_model_details=False)
 
         self.assertNotIn("modelDetails", result[0])
         self.assertEqual(result[0]["neighborResultsTraining"]["SN"], 1.0)
@@ -528,7 +534,7 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
 
     def test_mixed_batch_enriches_hit_even_when_missing_model_blocks_other_rows(self):
         self._set_current_details()
-        self.records = {"A-1066": self._prediction("A")}
+        self.records = {"CC-1066": self._prediction("CC")}
         with (
             patch.object(self.predictor, "_resolve_model_context", return_value=(None, None, "model unavailable")),
             patch.object(
@@ -539,20 +545,20 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
                 },
             ),
         ):
-            result = self.predictor._predict_from_db_batch(MODEL_ID, ["A", "missing"])
+            result = self.predictor._predict_from_db_batch(MODEL_ID, ["CC", "CCC"])
 
         self.assertEqual(len(result), 2)
         self.assertEqual(result[0]["modelResults"]["predictionValueUnitsModel"], 0.25)
         self.assertEqual(result[0]["neighborResultsTraining"]["SN"], 1.0)
         self.assertEqual(result[1]["error"]["code"], "model_unavailable")
-        self.assertEqual([item[0] for item in self.prediction_writes], ["A-1066"])
+        self.assertEqual([item[0] for item in self.prediction_writes], ["CC-1066"])
         self.read_snapshot.assert_not_called()
 
     def test_wildcard_hit_updates_only_the_concrete_matching_key(self):
         self._set_current_details()
         concrete_key = "AAAAAAAAAAAAAA-BBBBBBBBBB-C-1066"
         wildcard_key = "AAAAAAAAAAAAAA*-1066"
-        self.records = {concrete_key: self._prediction("A")}
+        self.records = {concrete_key: self._prediction("CC")}
 
         def wildcard_values(_):
             value = copy.deepcopy(self.records[concrete_key])
@@ -563,7 +569,7 @@ class LazyCacheEnrichmentTests(unittest.TestCase):
             patch.object(self.predictor, "_build_prediction_cache_key", return_value="requested-exact-1066"),
             patch.object(self.predictor, "_build_prediction_cache_lookup_keys", return_value=[wildcard_key]),
         ):
-            output = self.predictor._predict_from_db_batch(MODEL_ID, ["A"])
+            output = self.predictor._predict_from_db_batch(MODEL_ID, ["CC"])
 
         self.assertEqual(output[0]["neighborResultsTraining"]["SN"], 1.0)
         self.assertEqual([item[0] for item in self.prediction_writes], [concrete_key])

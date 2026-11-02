@@ -221,14 +221,17 @@ class ReportCreator:
                         
                         # link_qmrf = model_file_api + "?modelId="+report["modelDetails"].modelId+"&typeId=1"
                         # link_excel = model_file_api + "?modelId="+report["modelDetails"].modelId+"&typeId=2"
-                        link_qmrf = md["urlQMRF"]
-                        link_excel = md["urlExcelSummary"]
-                        
-                        my_td += " ("
-                        my_td += a('QMRF', href=link_qmrf, title='Model summary in QSAR Model Reporting Format', target="_blank")
-                        my_td += ", "
-                        my_td += a('Excel summary', href=link_excel, title='All model details in Excel format', target="_blank")
-                        my_td += ")", br()
+                        links = [(md.get("urlQMRF"), 'QMRF', 'Model summary in QSAR Model Reporting Format'),
+                                 (md.get("urlExcelSummary"), 'Excel summary', 'All model details in Excel format')]
+                        links = [link for link in links if link[0]]
+                        if links:
+                            my_td += " ("
+                            for index, (url, label, title) in enumerate(links):
+                                if index:
+                                    my_td += ", "
+                                my_td += a(label, href=url, title=title, target="_blank")
+                            my_td += ")"
+                        my_td += br()
                         
                         my_td += b("Model method:"), a(md["modelMethod"], title=md["modelMethodDescription"], href=md["modelMethodDescriptionURL"], target="_blank"), br()
                         my_td += b("Model source:"), " " + md["modelSource"], br()
@@ -305,12 +308,15 @@ class ReportCreator:
     
 
         def add_ad_conclusion(self, ad, container):
-            if ad["conclusion"] == "Inside":
+            if ad.get("conclusion") == "Inside":
                 container.add(span("Inside AD", style="color: green;"))
                 container.add(" (" + ad["reasoning"] + ")")
-            else:
+            elif ad.get("conclusion") == "Outside":
                 container.add(span("Outside AD", style="color: red;"))
                 container.add(" (" + ad["reasoning"] + ")")
+            else:
+                container.add(span("AD unknown", style="color: #805500;"))
+                container.add(" (" + str(ad.get("reasoning") or "Insufficient data to determine applicability") + ")")
 
         def addAnalogADTable(self, ad, md):
             
@@ -340,7 +346,7 @@ class ReportCreator:
             
                 with tbody():
                     tr()
-                    analogs = ad["analogs"]
+                    analogs = ad.get("analogs") or []
                     for i in range(len(analogs)):
                         createAnalogTile(analogs[i], i, md, "left")                                
     
@@ -365,7 +371,7 @@ class ReportCreator:
                     
                     haveOne = False
                     haveTwo = False
-                    for fragment in ad["fragment_table"]:
+                    for fragment in ad.get("fragment_table") or []:
                         # Retrieve values
             
                         # Determine if the row should be highlighted

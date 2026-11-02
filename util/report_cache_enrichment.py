@@ -346,8 +346,168 @@ def enrich_model_details(payload, model=None):
     return enriched, changed
 
 
+def _finite_result_number(value):
+    value = _scalar(value)
+    if isinstance(value, bool):
+        return None
+    return _number(value)
+
+
+def _unit_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _units_equal(left, right):
+    if not _unit_text(left) or not _unit_text(right):
+        return False
+    from util.units_converter import UnitsConverter
+    converter = UnitsConverter()
+    return converter._normalize_unit_name(left) == converter._normalize_unit_name(right)
+
+
+def _report_error(payload):
+    if not isinstance(payload, Mapping):
+        return False
+    result = payload.get("modelResults")
+    return bool(payload.get("error") or (result.get("predictionError") if isinstance(result, Mapping) else None))
+
+
+def _repair_result_units(payload, details):
+    """Fill missing deterministic conversions; never infer a prediction or MW."""
+    result = payload.get("modelResults")
+    if not isinstance(result, dict) or _report_error(payload):
+        return False
+    value = _finite_result_number(result.get("predictionValueUnitsModel"))
+    if value is None:
+        return False
+    changed = False
+    for name in ("unitsModel", "unitsDisplay"):
+        supplied = details.get(name)
+        if _unit_text(supplied):
+            changed |= _fill(result, name, supplied)
+    model_units, display_units = result.get("unitsModel"), result.get("unitsDisplay")
+    if not _unit_text(model_units) or not _unit_text(display_units):
+        return changed
+    # Nonempty conflicting unit metadata is not safe to reinterpret. The caller
+    # must regenerate or explicitly refuse that report rather than guess.
+    if any(_unit_text(details.get(name)) and not _units_equal(result.get(name), details[name])
+           for name in ("unitsModel", "unitsDisplay")):
+        return changed
+    from util.units_converter import UnitsConverter
+    converter = UnitsConverter()
+    chemical = payload.get("chemicalIdentifiers")
+    standardized = payload.get("standardizedChemical")
+    # If standardization supplies a distinct representation, its missing mass
+    # cannot safely be borrowed from a salt/parent representation.
+    source = standardized if isinstance(standardized, Mapping) and any(
+        standardized.get(name) for name in ("smiles", "canonicalSmiles", "averageMass")
+    ) else chemical
+    mass = _finite_result_number(source.get("averageMass")) if isinstance(source, Mapping) else None
+    if mass is not None and mass <= 0:
+        mass = None
+    chemical_id = chemical.get("smiles") if isinstance(chemical, Mapping) else None
+    for model_name, display_name in (
+        ("predictionValueUnitsModel", "predictionValueUnitsDisplay"),
+        ("experimentalValueUnitsModel", "experimentalValueUnitsDisplay"),
+    ):
+        raw = _finite_result_number(result.get(model_name))
+        if raw is None or not _missing(result.get(display_name)):
+            continue
+        try:
+            converted = converter.convert_units(details.get("propertyName"), raw, model_units,
+                                                display_units, chemical_id, molecular_weight=mass)
+        except (ArithmeticError, TypeError, ValueError, NameError):
+            converted = None
+        converted = _finite_result_number(converted)
+        if converted is not None:
+            changed |= _fill(result, display_name, converted)
+    from util.model_result_units import is_log_koc_model_details
+    if is_log_koc_model_details(dict(details), details.get("modelId")):
+        from util import predict_constants as pc
+        changed |= _fill(result, "unitsLinear", details.get("unitsLinear") or pc.L_KG)
+        for model_name, linear_name in (
+            ("predictionValueUnitsModel", "predictionValueUnitsLinear"),
+            ("experimentalValueUnitsModel", "experimentalValueUnitsLinear"),
+        ):
+            raw = _finite_result_number(result.get(model_name))
+            if raw is None or not _missing(result.get(linear_name)):
+                continue
+            try:
+                converted = _finite_result_number(math.pow(10, raw))
+            except (ArithmeticError, ValueError):
+                converted = None
+            if converted is not None:
+                changed |= _fill(result, linear_name, converted)
+    return changed
+
+
+def prediction_report_missing_fields(payload, model_details=None, require_report_sections=True):
+    """List retryable holes in an otherwise successful cached public report.
+
+    Explicit prediction errors need no enrichment. Unknown AD with an explanation
+    and explicit unavailable neighbor blocks are scientifically honest states.
+    Undefined statistics/experimental values are not missing predictions.
+    """
+    if not isinstance(payload, Mapping):
+        return ("report",)
+    if _report_error(payload):
+        return ()
+    result = payload.get("modelResults")
+    if not isinstance(result, Mapping):
+        return ("modelResults",)
+    missing = []
+    for name in ("predictionValueUnitsModel", "predictionValueUnitsDisplay"):
+        if _finite_result_number(result.get(name)) is None:
+            missing.append("modelResults." + name)
+    details = model_details if isinstance(model_details, Mapping) else payload.get("modelDetails")
+    details = details if isinstance(details, Mapping) else {}
+    for name in ("unitsModel", "unitsDisplay"):
+        if not _unit_text(result.get(name)):
+            missing.append("modelResults." + name)
+        elif _unit_text(details.get(name)) and not _units_equal(result[name], details[name]):
+            missing.append("modelResults." + name + ":metadata_conflict")
+    from util.model_result_units import is_log_koc_model_details
+    if is_log_koc_model_details(dict(details), details.get("modelId")):
+        if _finite_result_number(result.get("predictionValueUnitsLinear")) is None:
+            missing.append("modelResults.predictionValueUnitsLinear")
+        if not _unit_text(result.get("unitsLinear")):
+            missing.append("modelResults.unitsLinear")
+    if not require_report_sections:
+        return tuple(missing)
+    ads = result.get("adEstimates")
+    if not isinstance(ads, list) or not ads:
+        missing.append("modelResults.adEstimates")
+    else:
+        for index, ad in enumerate(ads):
+            if not isinstance(ad, Mapping):
+                missing.append(f"modelResults.adEstimates[{index}]")
+                continue
+            conclusion = ad.get("conclusion")
+            reason = ad.get("reasoning") or ad.get("unavailableReason")
+            unknown = ad.get("AD") is None and isinstance(conclusion, str) and conclusion.casefold() == "unknown" and _unit_text(reason)
+            if not isinstance(ad.get("AD"), bool) and not unknown:
+                missing.append(f"modelResults.adEstimates[{index}].AD")
+            if ad.get("value") is not None and _finite_result_number(ad["value"]) is None:
+                missing.append(f"modelResults.adEstimates[{index}].value")
+    performance = details.get("performance") or {}
+    for name, set_name in (("neighborResultsTraining", "train"), ("neighborResultsPrediction", "external")):
+        neighbors = payload.get(name)
+        if not isinstance(neighbors, Mapping) or not isinstance(neighbors.get("neighbors"), list):
+            missing.append(name)
+            continue
+        source = performance.get(set_name) if isinstance(performance, Mapping) else None
+        count = source.get("N") if isinstance(source, Mapping) else None
+        if not neighbors["neighbors"] and _finite_result_number(count) is not None and count > 0 and not _unit_text(neighbors.get("unavailableReason")):
+            missing.append(name + ".unavailableReason")
+    return tuple(missing)
+
+
+def prediction_report_needs_enrichment(payload, model_details=None, require_report_sections=True):
+    return bool(prediction_report_missing_fields(payload, model_details, require_report_sections))
+
+
 def enrich_prediction_report(payload, model_details):
-    """Add neighbor statistics from the cached observations and predictions."""
+    """Fill deterministic units and neighbor statistics without model inference."""
     enriched = copy.deepcopy(payload)
     if not isinstance(enriched, dict):
         return enriched, False
@@ -355,7 +515,7 @@ def enrich_prediction_report(payload, model_details):
     if not isinstance(details, Mapping):
         return enriched, False
     kind = _kind(details)
-    changed = False
+    changed = _repair_result_units(enriched, details)
     for name in ("neighborResultsTraining", "neighborResultsPrediction"):
         report = enriched.get(name)
         if not isinstance(report, dict):

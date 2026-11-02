@@ -80,6 +80,15 @@ pipeline {
 				}
 			}
 		}
+
+        stage('Legacy experimental route') {
+            when { environment name: 'K8S_NAMESPACE', value: 'models-dev' }
+            steps {
+                withKubeConfig([credentialsId: 'k8s', serverUrl: "$K8S_API"]) {
+                    sh 'kubectl apply --namespace models-dev --filename deployment/experimental-dev-ingress.yaml --request-timeout=60s'
+                }
+            }
+        }
 	}
 
 	post {

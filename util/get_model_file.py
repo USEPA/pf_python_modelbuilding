@@ -11,6 +11,24 @@ from db.project_data_store import ProjectDataUnavailableError
 
 cache = {}
 
+
+def available_model_file_types(model_id, repository=None):
+    """Return known artifact types, or None when availability is unknown."""
+    if os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() != "mongo":
+        return None
+    from db.project_data_store import get_project_repository
+    from db.mongo_model_data import available_model_file_types as source_types
+    owned = repository is None
+    try:
+        repository = repository if repository is not None else get_project_repository()
+        return source_types(repository, model_id)
+    except ProjectDataUnavailableError:
+        logging.warning("Model file availability is temporarily unavailable for model_id=%s", model_id)
+        return None
+    finally:
+        if owned and repository is not None:
+            repository.close()
+
 def coerce_to_bytes(value):
     # psycopg2 may return memoryview for BYTEA; ensure bytes (probably not needed for sqlalchemy)
     if isinstance(value, (bytes, bytearray)):

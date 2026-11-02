@@ -207,7 +207,12 @@ def predictDB(model_id, smiles=None, identifier=None, report_format='json'):
 
 def experimentalDB(identifier, report_format='json'):
     """Gets experimental data from the configured project repository"""
-    return make_experimental_db_response(identifier, report_format) 
+    return make_experimental_db_response(identifier, report_format)
+
+
+def experimentalDB_legacy(identifier, report_format='json'):
+    """Keep the original service route for clients calling the service directly."""
+    return experimentalDB(identifier, report_format)
     
 
 

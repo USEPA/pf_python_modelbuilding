@@ -400,79 +400,93 @@ class TESTFragmentCounts(ApplicabilityDomainStrategy):
     def __init__(self, TrainSet, TestSet, is_categorical):
         ApplicabilityDomainStrategy.__init__(self, TrainSet, TestSet, is_categorical)
         
+    @staticmethod
+    def _column_key(name):
+        # Match the existing XGBoost header escaping without guessing chemistry.
+        return str(name).replace("[", "_").replace("]", "_").replace("<", "_").replace(" ", "_")
+
+    @classmethod
+    def _fragment_columns(cls, frame):
+        keys = [cls._column_key(name) for name in frame.columns]
+        start, stop = cls._column_key("As [+5 valence, one double bond]"), cls._column_key("-N=S=O")
+        if keys.count(start) != 1 or keys.count(stop) != 1:
+            return None
+        lo, hi = sorted((keys.index(start), keys.index(stop)))
+        columns = list(frame.columns[lo:hi + 1])
+        if len({cls._column_key(name) for name in columns}) != len(columns):
+            return None
+        return {cls._column_key(name): name for name in columns}
+
     def evaluate(self, embedding):
-        start_column = "As [+5 valence, one double bond]"
-        xgboost_start_column = "As__+5_valence,_one_double_bond_"
-        stop_column = "-N=S=O"
+        """Return one positional result per chemical, including unavailable AD.
 
-        cols = self.TestSet.columns
-        if start_column not in cols and xgboost_start_column in cols:
-            start_column = xgboost_start_column
-        if start_column not in cols or stop_column not in cols:
-            raise KeyError("Start or stop column not found in TestSet.")
+        Only positive fragment counts have training ranges in this criterion.
+        An absent/invalid measurement or an empty set of positive fragments is
+        unknown, never evidence that a chemical is inside the domain.
+        """
+        columns = ['_row_pos', 'idTest', 'fragment_table', 'AD', 'conclusion', 'reasoning']
+        train_columns = self._fragment_columns(self.TrainSet)
+        test_columns = self._fragment_columns(self.TestSet)
+        ids = self.TestSet.iloc[:, 0].tolist()
+        if train_columns is None or test_columns is None:
+            return pd.DataFrame([
+                {'_row_pos': position, 'idTest': identifier, 'fragment_table': [], 'AD': None,
+                 'conclusion': 'Unknown', 'reasoning': 'Complete, unambiguous TEST fragment columns are unavailable'}
+                for position, identifier in enumerate(ids)
+            ], columns=columns)
 
-        lo = cols.get_loc(start_column)
-        hi = cols.get_loc(stop_column)
-        lo, hi = sorted([lo, hi])
-        frag_cols = cols[lo:hi+1]
+        ranges = {}
+        for key, name in train_columns.items():
+            values = pd.to_numeric(self.TrainSet[name], errors='coerce').to_numpy(dtype=float, na_value=np.nan)
+            if not len(values) or not np.isfinite(values).all() or (values < 0).any():
+                ranges[key] = (None, None, None)
+            else:
+                positive = values[values > 0]
+                ranges[key] = (float(positive.min()) if len(positive) else 0.0,
+                               float(values.max()), int(len(positive)))
 
-        # Row positions must follow request order, independently of index labels.
-        df_new = self.TestSet.loc[:, frag_cols].reset_index(drop=True)
-        common_columns = frag_cols.intersection(self.TrainSet.columns)
+        # Missing columns remain explicit missing measurements. A NaN in one
+        # chemical must not remove another chemical's observed fragment.
+        keys = list(dict.fromkeys([*train_columns, *test_columns]))
+        values = {}
+        for key in keys:
+            name = test_columns.get(key)
+            values[key] = (pd.to_numeric(self.TestSet[name], errors='coerce').to_numpy(dtype=float, na_value=np.nan)
+                           if name is not None else np.full(len(ids), np.nan))
 
-        min_values = (
-            self.TrainSet[common_columns]
-            .apply(lambda col: col[col > 0].min())
-            .fillna(0)
-        )
-        max_values = self.TrainSet[common_columns].max()
-        training_count = (self.TrainSet[common_columns] > 0).sum()
-
-        results_df = (
-            df_new[common_columns]
-            .reset_index()
-            .rename(columns={'index': '_row_pos'})
-            .melt(id_vars=['_row_pos'], var_name='fragment', value_name='test_value')
-        )
-
-        results_df = results_df[results_df['test_value'] > 0]
-
-        train_stats = pd.DataFrame({
-            'fragment': common_columns,
-            'training_min': min_values.values,
-            'training_max': max_values.values,
-            'training_count': training_count.values
-        })
-        results_df = results_df.merge(train_stats, on='fragment', how='left')
-
-        id_map = self.TestSet.iloc[:, 0].reset_index(drop=True)
-        results_df['idTest'] = results_df['_row_pos'].map(id_map)
-
-        embedding_set = set(embedding or [])
-
-        def _build_row(group: pd.DataFrame) -> dict:
-            in_bounds = (
-                (group['test_value'] >= group['training_min']) &
-                (group['test_value'] <= group['training_max'])
-            )
-
-            frag_table = group[['fragment', 'test_value', 'training_min', 'training_max', 'training_count']] \
-                .to_dict(orient='records')
-
-            return {
-                '_row_pos': int(group['_row_pos'].iloc[0]),
-                'idTest': group['idTest'].iloc[0],
-                'fragment_table': frag_table,
-                'AD': bool(in_bounds.all()),
-            }
-
-        if results_df.empty:
-            per_chemical_df = pd.DataFrame(columns=['_row_pos', 'idTest', 'fragment_table', 'AD'])
-        else:
-            rows = [_build_row(g) for _, g in results_df.groupby('_row_pos', sort=False)]
-            per_chemical_df = pd.DataFrame(rows, columns=['_row_pos', 'idTest', 'fragment_table', 'AD'])
-
-        return per_chemical_df.sort_values('_row_pos').reset_index(drop=True)
+        rows = []
+        for position, identifier in enumerate(ids):
+            table, unavailable, outside = [], [], False
+            for key in keys:
+                value = values[key][position]
+                name = test_columns.get(key, train_columns.get(key))
+                if not np.isfinite(value) or value < 0:
+                    unavailable.append(str(name))
+                    continue
+                if value == 0:
+                    continue
+                minimum, maximum, count = ranges.get(key, (None, None, None))
+                table.append({'fragment': name, 'test_value': float(value), 'training_min': minimum,
+                              'training_max': maximum, 'training_count': count})
+                if minimum is None or maximum is None:
+                    unavailable.append(str(name))
+                elif value < minimum or value > maximum:
+                    outside = True
+            if outside:
+                flag, conclusion = False, 'Outside'
+                reason = 'Fragments in test chemical are NOT within the training set ranges'
+            elif unavailable:
+                flag, conclusion = None, 'Unknown'
+                reason = 'TEST fragment measurements or training ranges are unavailable: ' + ', '.join(unavailable[:10])
+            elif not table:
+                flag, conclusion = None, 'Unknown'
+                reason = 'No positive TEST fragment counts are available to assess applicability'
+            else:
+                flag, conclusion = True, 'Inside'
+                reason = 'Fragments in test chemical are within the training set ranges'
+            rows.append({'_row_pos': position, 'idTest': identifier, 'fragment_table': table,
+                         'AD': flag, 'conclusion': conclusion, 'reasoning': reason})
+        return pd.DataFrame(rows, columns=columns)
 
 
 # At this point:
