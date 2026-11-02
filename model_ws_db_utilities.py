@@ -3587,6 +3587,14 @@ class ModelPredictor:
                 if prediction is not None:
                     matched_cache_key = lookup_key
                     break
+            if prediction is not None and "." in smiles_list[idx].split("|", 1)[0]:
+                # Historical caches may contain a desalted parent even when the
+                # current model/workflow refuses that disconnected input. Reuse
+                # the normal standardization path instead of granting a hit a
+                # different input policy. CX coordinate decimals are not dots
+                # between molecular components. Preserve the stored value for CAS.
+                replacements[idx] = (matched_cache_key, prediction)
+                prediction = None
             if prediction is not None:
                 full_report = self._prediction_to_obj(prediction)
                 embedded = full_report.get("modelDetails") if isinstance(full_report, dict) else None

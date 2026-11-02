@@ -183,6 +183,38 @@ class PredictionCacheIntegrityTests(unittest.TestCase):
         self.assertEqual(self.records['CCO-1754']['modelResults']['unitsDisplay'],pc.LOG_L_KG)
         self.generate.assert_not_called()
 
+    def test_cached_disconnected_input_reuses_current_successful_standardization_before_prediction(self):
+        smiles='CCO.Cl';key=smiles+'-1065';old=self.report(smiles,value=9.0)
+        self.records={key:copy.deepcopy(old)}
+        self.standardize.side_effect=None
+        self.standardize.return_value=[({'canonicalSmiles':'CCO'},200)]
+        fresh=self.report(smiles,value=2.0)
+        fresh['standardizedChemical']={'smiles':'CCO','canonicalSmiles':'CCO'}
+        self.generate.side_effect=None;self.generate.return_value=[fresh]
+        row=self.predictor._predict_from_db_batch(1065,[smiles])[0]
+        self.assertEqual(row['modelResults']['predictionValueUnitsModel'],2.0)
+        self.assertEqual(row['standardizedChemical']['canonicalSmiles'],'CCO')
+        self.resolve.assert_called_once();self.standardize.assert_called_once();self.generate.assert_called_once()
+        self.assertFalse(self.new_writes)
+        self.assertEqual(self.cas_writes[0][:2],(key,old))
+        self.assertEqual(self.records[key]['modelResults']['predictionValueUnitsModel'],2.0)
+
+    def test_cached_disconnected_success_cannot_bypass_current_mixture_refusal(self):
+        smiles='CCO.CCC';key=smiles+'-1065';old=self.report(smiles,value=9.0)
+        self.records={key:copy.deepcopy(old)}
+        message=smiles+": model can't run mixtures"
+        self.standardize.side_effect=None;self.standardize.return_value=[(message,400)]
+        failure=self.predictor._build_prediction_error_report(smiles,None,message)
+        self.generate.side_effect=None;self.generate.return_value=[failure]
+        row=self.predictor._predict_from_db_batch(1065,[smiles])[0]
+        self.assert_refused(row,"model can't run mixtures")
+        self.resolve.assert_called_once();self.standardize.assert_called_once();self.generate.assert_called_once()
+        self.assertFalse(self.new_writes)
+        # The old entry is not deleted or replaced with an error. Future requests
+        # must validate the disconnected input again under the current workflow.
+        self.assertEqual(self.records[key],old)
+        self.assertEqual(self.cas_writes[0][:2],(key,old))
+
     def test_metadata_policy_lookup_reads_only_descriptor_metadata_and_closes_repository(self):
         repository=Mock();repository.version='fixture';repository.database={'pf_project_models':Mock(find_one=Mock(return_value=None))}
         def one(table,query):

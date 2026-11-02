@@ -474,6 +474,9 @@ def prediction_report_missing_fields(payload, model_details=None, require_report
             missing.append("modelResults.unitsLinear")
     if not require_report_sections:
         return tuple(missing)
+    configured = details.get("applicabilityDomainName")
+    expected_methods = {name.strip() for name in configured.split(" and ") if name.strip()} if isinstance(configured, str) else set()
+    observed_methods = set()
     ads = result.get("adEstimates")
     if not isinstance(ads, list) or not ads:
         missing.append("modelResults.adEstimates")
@@ -484,11 +487,49 @@ def prediction_report_missing_fields(payload, model_details=None, require_report
                 continue
             conclusion = ad.get("conclusion")
             reason = ad.get("reasoning") or ad.get("unavailableReason")
-            unknown = ad.get("AD") is None and isinstance(conclusion, str) and conclusion.casefold() == "unknown" and _unit_text(reason)
+            conclusion_key = conclusion.strip().casefold() if isinstance(conclusion, str) else None
+            unknown = ad.get("AD") is None and conclusion_key == "unknown" and _unit_text(reason)
             if not isinstance(ad.get("AD"), bool) and not unknown:
                 missing.append(f"modelResults.adEstimates[{index}].AD")
+            if isinstance(ad.get("AD"), bool) and conclusion is not None:
+                expected_conclusion = "inside" if ad["AD"] else "outside"
+                if conclusion_key != expected_conclusion:
+                    missing.append(f"modelResults.adEstimates[{index}].conclusion:AD_conflict")
+            method = ad.get("adMethod")
+            method_name = method.get("name") if isinstance(method, Mapping) else None
+            method_name = method_name.strip() if isinstance(method_name, str) else None
+            if method_name:
+                observed_methods.add(method_name)
+            # Model metadata defines which criteria a complete report must
+            # contain. Do not invent requirements for unnamed legacy fixtures
+            # or for strategies whose output schema is not defined here.
+            if method_name in expected_methods and not unknown:
+                from util import predict_constants as pc
+                known_methods = {pc.Applicability_Domain_TEST_Fragment_Counts,
+                                 pc.Applicability_Domain_TEST_Embedding_Euclidean,
+                                 pc.Applicability_Domain_TEST_All_Descriptors_Euclidean}
+                if method_name in known_methods and isinstance(ad.get("AD"), bool) and conclusion is None:
+                    missing.append(f"modelResults.adEstimates[{index}].conclusion")
+                if method_name == pc.Applicability_Domain_TEST_Fragment_Counts:
+                    table = ad.get("fragment_table")
+                    fields = {"fragment", "test_value", "training_min", "training_max"}
+                    if not isinstance(table, list) or not table or any(
+                        not isinstance(row, Mapping) or not fields.issubset(row) for row in table
+                    ):
+                        missing.append(f"modelResults.adEstimates[{index}].fragment_table")
+                elif method_name in {pc.Applicability_Domain_TEST_Embedding_Euclidean,
+                                      pc.Applicability_Domain_TEST_All_Descriptors_Euclidean}:
+                    if _finite_result_number(ad.get("value")) is None:
+                        missing.append(f"modelResults.adEstimates[{index}].value")
+                    if _finite_result_number(ad.get("AD_Cutoff")) is None:
+                        missing.append(f"modelResults.adEstimates[{index}].AD_Cutoff")
+                    analogs = ad.get("analogs")
+                    if not isinstance(analogs, list) or not analogs or any(not isinstance(row, Mapping) for row in analogs):
+                        missing.append(f"modelResults.adEstimates[{index}].analogs")
             if ad.get("value") is not None and _finite_result_number(ad["value"]) is None:
                 missing.append(f"modelResults.adEstimates[{index}].value")
+    for method_name in sorted(expected_methods - observed_methods):
+        missing.append("modelResults.adEstimates[" + method_name + "]")
     performance = details.get("performance") or {}
     for name, set_name in (("neighborResultsTraining", "train"), ("neighborResultsPrediction", "external")):
         neighbors = payload.get(name)
