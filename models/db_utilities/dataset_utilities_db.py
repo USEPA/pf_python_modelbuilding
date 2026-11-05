@@ -751,13 +751,85 @@ def getBcfPredictionsForDataset():
     return df_training, df_prediction
 
 
+
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
+import json
+
+def add_qsar_ready_rule_set(
+    session,
+    dataset_name: str,
+    rule_set: str
+):
+    """
+    Update qsar_datasets.datasets.dsstox_mapping_strategy by adding/updating
+    qsarReadyRuleSet for the dataset with the given name.
+    """
+    sql = text("""
+        SELECT dsstox_mapping_strategy
+        FROM qsar_datasets.datasets
+        WHERE name = :dataset_name
+        LIMIT 1
+    """)
+
+    row = session.execute(sql, {"dataset_name": dataset_name}).fetchone()
+    if not row:
+        raise ValueError(f"Dataset not found: {dataset_name}")
+
+    strategy = row[0]
+
+    # If stored as JSON string, parse it
+    if isinstance(strategy, str):
+        strategy = json.loads(strategy)
+
+    if not isinstance(strategy, dict):
+        raise ValueError("dsstox_mapping_strategy is not a JSON object")
+
+    # Add the new field
+    strategy["qsarReadyRuleSet"] = rule_set
+    
+    print(dataset_name, strategy)    
+    # return
+
+    update_sql = text("""
+        UPDATE qsar_datasets.datasets
+        SET dsstox_mapping_strategy = :strategy
+        WHERE name = :dataset_name
+    """)
+
+    session.execute(update_sql, {
+        "strategy": json.dumps(strategy),
+        "dataset_name": dataset_name
+    })
+    session.commit()
+
+def add_qsarReadyRuleSetToDatasets():
+    
+    dataset_names = [
+        "exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG",
+        "exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG",
+        "exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG",
+        "exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG_resplit",
+        "exp_prop_RBIODEG_Multiclass_RIFM_2026_08_12_CHEMREG",
+        "exp_prop_RBIODEG_301F v2 modeling",
+        "KOC v2 modeling",
+    ]
+    
+    session=getSession()
+    rule_set = "qsar-ready_04242025_0"
+    for dataset_name in dataset_names:
+        add_qsar_ready_rule_set(session, dataset_name, rule_set)
+
+
 if __name__ == '__main__':
     
     # test getting the detailed property data:
     from dotenv import load_dotenv
     load_dotenv('../../personal.env')
     
-    dataset_name = 'KOC v1 modeling'
+    add_qsarReadyRuleSetToDatasets()
+    
+    # dataset_name = 'KOC v1 modeling'
     # dataset_name = 'ECOTOX_2024_12_12_96HR_Fish_LC50_v3a modeling'
     # SplittingGenerator.create_splittings(dataset_name)
     
