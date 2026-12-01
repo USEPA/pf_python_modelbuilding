@@ -9,6 +9,7 @@ Repository created 05/21/2021
 import io
 import logging
 import os
+from xgboost.dask import da
 
 os.environ.setdefault("PREDICTOR_MODEL_ARTIFACT_CACHE_ENABLED", "true")
 os.environ.setdefault("MODEL_ARTIFACT_CACHE_ENABLED", "true")
@@ -202,9 +203,10 @@ def predictDB(model_id, smiles=None, identifier=None, report_format='json'):
     )
 
 
-def experimentalDB(identifier, report_format='json'):
+def experimentalDB(identifier, report_format='json', dataset_name=None):
     """Gets experimental data from res_qsar postgres db"""
-    return make_experimental_db_response(identifier, report_format) 
+    print("dataset_name",dataset_name)
+    return make_experimental_db_response(identifier, report_format, dataset_name) 
     
 
 
