@@ -1,57 +1,51 @@
-'''
+"""
 Created on Aug 10, 2026
 
 @author: TMARTI02
-'''
+"""
 
-from dominate import document
-from dominate.tags import *
-from dominate.util import raw
-
-from report_creator_dict import get_formatted_value
-
-
-from starlette.responses import HTMLResponse, JSONResponse
-from util.helpers import build_error_response
-import logging
-from model_service_common.config import get_env as _get_env
-
-from API_Utilities import SearchAPI
 import os
 import json
-from util.database_utilities import getSession
-
+import logging
+from collections import defaultdict
 from statistics import median
-from dotenv import load_dotenv
-from fontTools.t1Lib import write
 
-load_dotenv('../personal.env')
-session=getSession()
+from dotenv import load_dotenv
+from dominate import document
+from dominate.tags import *
+from urllib.parse import quote
+from dominate.util import raw
+from html import escape
+from starlette.responses import JSONResponse
+
+from report_creator_dict import get_formatted_value
+from model_service_common.config import get_env as _get_env
+from API_Utilities import SearchAPI
+from util.database_utilities import getSession
+from util.helpers import build_error_response
+
+from sqlalchemy import text
+
+
+load_dotenv("../personal.env")
+session = getSession()
 
 PROJECT_ROOT = _get_env("PROJECT_ROOT")
-
 if not PROJECT_ROOT:
     raise ValueError("PROJECT_ROOT environment variable is not set")
 
+RESOLVER_API = _get_env('resolver.url', 'RESOLVER_API', default='http://resolver-api:8600/api/resolver')
+
 
 def write_results_to_json(data, filename="results.json"):
-    
-
     temp_dir = os.path.join(PROJECT_ROOT, "temp")
     os.makedirs(temp_dir, exist_ok=True)
 
     file_path = os.path.join(temp_dir, filename)
-
     with open(file_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False, default=str)
 
     return file_path
-
-
-
-PROJECT_ROOT = os.getenv("PROJECT_ROOT")
-
-
 
 
 def build_summary_table(data, prop_units):
@@ -75,63 +69,68 @@ def build_summary_table(data, prop_units):
                 for dtxsid, chem in data.items():
                     with tr():
                         td(dtxsid, cls="dtxsid")
+
                         props = chem.get("properties", {})
                         for prop in all_props:
                             prop_info = props.get(prop)
-                            if prop_info:
-                                median_value = prop_info.get("median_prop_value")
-                                records = prop_info.get("records", [])
-
-                                if median_value is None:
-                                    td("")
-                                else:
-                                    td(
-                                        get_formatted_value(
-                                            prop_units.get(prop) == 'Binary 0/1',
-                                            median_value,
-                                            -1 if prop_units.get(prop) == 'Binary 0/1' else 3
-                                        ),
-                                        cls="clickable",
-                                        **{
-                                            "data-dtxsid": dtxsid,
-                                            "data-prop": prop,
-                                            "data-prop-unit": prop_units.get(prop, ""),
-                                            "data-records": json.dumps(records, default=str)
-                                        }
-                                    )
-                            else:
+                            if not prop_info:
                                 td("")
+                                continue
+
+                            median_value = prop_info.get("median_prop_value")
+                            records = prop_info.get("records", [])
+
+                            if median_value is None:
+                                td("")
+                            else:
+                                td(
+                                    get_formatted_value(
+                                        prop_units.get(prop) == "Binary 0/1",
+                                        median_value,
+                                        -1 if prop_units.get(prop) == "Binary 0/1" else 3
+                                    ),
+                                    cls="clickable",
+                                    **{
+                                        "data-dtxsid": dtxsid,
+                                        "data-prop": prop,
+                                        "data-prop-unit": prop_units.get(prop, ""),
+                                        "data-records": json.dumps(records, default=str),
+                                    }
+                                )
 
 
-def build_selected_records_script():
-    return raw("""
-        document.addEventListener("DOMContentLoaded", function () {
+def build_selected_records_script(dataset_name=None):
+    dataset_name_js = json.dumps(dataset_name or "")
+
+    return raw(f"""
+        document.addEventListener("DOMContentLoaded", function () {{
             const panel = document.getElementById("detailPanel");
             const cells = document.querySelectorAll("#propertyTable td.clickable");
+            const datasetName = {dataset_name_js};
 
-            function escapeHtml(str) {
+            function escapeHtml(str) {{
                 return String(str)
                     .replace(/&/g, "&amp;")
                     .replace(/</g, "&lt;")
                     .replace(/>/g, "&gt;")
                     .replace(/"/g, "&quot;")
                     .replace(/'/g, "&#039;");
-            }
+            }}
 
-            function makeLink(text, url, tooltip) {
+            function makeLink(text, url, tooltip) {{
                 if (text == null || text === "") return "";
                 const safeText = escapeHtml(text);
                 const safeUrl = escapeHtml(url);
-                const titleAttr = tooltip ? ` title="${escapeHtml(tooltip)}"` : "";
-                return `<a href="${safeUrl}" target="_blank"${titleAttr}>${safeText}</a>`;
-            }
+                const titleAttr = tooltip ? ` title="${{escapeHtml(tooltip)}}"` : "";
+                return `<a href="${{safeUrl}}" target="_blank"${{titleAttr}}>${{safeText}}</a>`;
+            }}
 
-            function renderRecordsTable(records, propName, propUnit, dtxsid) {
-                if (!records || records.length === 0) {
+            function renderRecordsTable(records, propName, propUnit, dtxsid) {{
+                if (!records || records.length === 0) {{
                     return "<p>No records found.</p>";
-                }
+                }}
 
-                const datasetName = records[0].dataset || "";
+                const datasetNameFromRecords = records[0].dataset || "";
 
                 const columns = [
                     "prop_value_display",
@@ -141,122 +140,126 @@ def build_selected_records_script():
                     "experimental_parameters_display"
                 ];
 
-                const headerLabels = {
+                const headerLabels = {{
                     "experimental_parameters_display": "Experimental Parameters",
                     "public_source_name": "Public Source",
                     "public_source_original_name": "Public Source Original",
-                    "literature_source_display": "Literature Source",
-                    "literature_source_citation": "Literature Source Citation"
-                };
+                    "literature_source_display": "Literature Source"
+                }};
 
-                let html = `<h4 class="record-title">${escapeHtml(dtxsid)} — ${escapeHtml(propName)} (dataset = ${escapeHtml(datasetName)})</h4>`;
+                let html = `<h4 class="record-title">${{escapeHtml(dtxsid)}} — ${{escapeHtml(propName)}} (dataset = ${{escapeHtml(datasetNameFromRecords)}})</h4>`;
                 html += '<div class="records-wrapper"><table class="records-table"><thead><tr>';
 
-                columns.forEach(col => {
-                    if (col === "prop_value_display") {
-                        html += `<th>${escapeHtml(propName)}${propUnit ? `<div class="unit">${escapeHtml(propUnit)}</div>` : ""}</th>`;
-                    } else {
-                        html += `<th>${escapeHtml(headerLabels[col] || col)}</th>`;
-                    }
-                });
+                columns.forEach(col => {{
+                    if (col === "prop_value_display") {{
+                        html += `<th>${{escapeHtml(propName)}}${{propUnit ? `<div class="unit">${{escapeHtml(propUnit)}}</div>` : ""}}</th>`;
+                    }} else {{
+                        html += `<th>${{escapeHtml(headerLabels[col] || col)}}</th>`;
+                    }}
+                }});
 
                 html += '</tr></thead><tbody>';
 
-                records.forEach(record => {
-                    html += '<tr>';
+                records.forEach(record => {{
+                    const flagged = !!record.flagged;
+                    const isBinary = (propUnit || "").toLowerCase().includes("binary");
+                    const rowClass = (flagged && !isBinary) ? "flagged-row" : "";
 
-                    columns.forEach(col => {
-                        if (col === "prop_value_display") {
-                            const val = record["prop_value_display"];
-                            const directUrl = record["direct_url"];
-                            if (directUrl && val != null && val !== "") {
-                                html += `<td>${makeLink(val, directUrl, "")}</td>`;
-                            } else {
-                                html += `<td>${escapeHtml(val == null ? "" : val)}</td>`;
-                            }
-                            return;
-                        }
+                    html += `<tr class="${{rowClass}}">`;
 
-                        if (col === "public_source_name") {
-                            const val = record["public_source_name"] || "";
-                            if (record["public_source_url"]) {
-                                const sourceUrl = String(record["public_source_url"]);
-                                const tooltip = record["public_source_description"] || "";
-                                html += `<td>${makeLink(val, sourceUrl, tooltip)}</td>`;
-                            } else {
-                                html += `<td>${escapeHtml(val)}</td>`;
-                            }
-                            return;
-                        }
-                        
-                        if (col === "experimental_parameters_display") {
-                            const val = record["experimental_parameters_display"] || "";
-                            html += `<td style="white-space: pre-line;">${escapeHtml(val)}</td>`;
-                            return;
-                        }
+                    // prop_value_display
+                    {{
+                        const val = record["prop_value_display"];
+                        const directUrl = record["direct_url"];
+                        if (directUrl && val != null && val !== "") {{
+                            html += `<td>${{makeLink(val, directUrl, "")}}</td>`;
+                        }} else {{
+                            html += `<td>${{escapeHtml(val == null ? "" : val)}}</td>`;
+                        }}
+                    }}
 
-                        if (col === "public_source_original_name") {
-                            const val = record["public_source_original_name"] || "";
-                            if (record["public_source_original_url"]) {
-                                const sourceUrl = String(record["public_source_original_url"]);
-                                const tooltip = record["public_source_original_description"] || "";
-                                html += `<td>${makeLink(val, sourceUrl, tooltip)}</td>`;
-                            } else {
-                                html += `<td>${escapeHtml(val)}</td>`;
-                            }
-                            return;
-                        }
+                    // public_source_name
+                    {{
+                        const val = record["public_source_name"] || "";
+                        if (record["public_source_url"]) {{
+                            const sourceUrl = String(record["public_source_url"]);
+                            const tooltip = record["public_source_description"] || "";
+                            html += `<td>${{makeLink(val, sourceUrl, tooltip)}}</td>`;
+                        }} else {{
+                            html += `<td>${{escapeHtml(val)}}</td>`;
+                        }}
+                    }}
 
-                        if (col === "literature_source_display") {
-                            const name = record["literature_source_display"] || "";
-                            const citation = record["literature_source_citation"] || "";
-                            const doi = record["literature_source_doi"] || "";
-                        
-                            let nameHtml = "";
-                            if (name) {
-                                if (doi) {
-                                    const rawDoi = String(doi);
-                                    const doiUrl = rawDoi.startsWith("http") ? rawDoi : `https://doi.org/${rawDoi}`;
-                                    nameHtml = makeLink(name, doiUrl, "");
-                                } else {
-                                    nameHtml = escapeHtml(name);
-                                }
-                            }
-                        
-                            if (nameHtml && citation) {
-                                html += `<td>${nameHtml}: ${escapeHtml(citation)}</td>`;
-                            } else if (nameHtml) {
-                                html += `<td>${nameHtml}</td>`;
-                            } else if (citation) {
-                                html += `<td>${escapeHtml(citation)}</td>`;
-                            } else {
-                                html += `<td></td>`;
-                            }
-                            return;
-                        }                        
+                    // public_source_original_name
+                    {{
+                        const val = record["public_source_original_name"] || "";
+                        if (record["public_source_original_url"]) {{
+                            const sourceUrl = String(record["public_source_original_url"]);
+                            const tooltip = record["public_source_original_description"] || "";
+                            html += `<td>${{makeLink(val, sourceUrl, tooltip)}}</td>`;
+                        }} else {{
+                            html += `<td>${{escapeHtml(val)}}</td>`;
+                        }}
+                    }}
 
-                        const val = record[col];
-                        html += `<td>${escapeHtml(val == null ? "" : val)}</td>`;
-                    });
+                    // literature_source_display
+                    {{
+                        const name = record["literature_source_display"] || "";
+                        const citation = record["literature_source_citation"] || "";
+                        const doi = record["literature_source_doi"] || "";
+
+                        if (name) {{
+                            if (doi) {{
+                                const rawDoi = String(doi);
+                                const doiUrl = rawDoi.startsWith("http") ? rawDoi : `https://doi.org/${{rawDoi}}`;
+                                if (citation) {{
+                                    html += `<td>${{makeLink(name, doiUrl, "")}}: ${{escapeHtml(citation)}}</td>`;
+                                }} else {{
+                                    html += `<td>${{makeLink(name, doiUrl, "")}}</td>`;
+                                }}
+                            }} else {{
+                                if (citation) {{
+                                    html += `<td>${{escapeHtml(name)}}: ${{escapeHtml(citation)}}</td>`;
+                                }} else {{
+                                    html += `<td>${{escapeHtml(name)}}</td>`;
+                                }}
+                            }}
+                        }} else {{
+                            html += `<td>${{escapeHtml(citation)}}</td>`;
+                        }}
+                    }}
+
+                    // experimental_parameters_display
+                    {{
+                        const val = record["experimental_parameters_display"] || "";
+                        html += `<td style="white-space: pre-line;">${{escapeHtml(val)}}</td>`;
+                    }}
 
                     html += '</tr>';
-                });
+                }});
 
                 html += '</tbody></table></div>';
                 return html;
-            }
+            }}
 
-            cells.forEach(cell => {
-                cell.addEventListener("click", function () {
-                    const dtxsid = this.getAttribute("data-dtxsid");
-                    const prop = this.getAttribute("data-prop");
-                    const propUnit = this.getAttribute("data-prop-unit") || "";
-                    const records = JSON.parse(this.getAttribute("data-records") || "[]");
+            function selectCell(cell) {{
+                const dtxsid = cell.getAttribute("data-dtxsid");
+                const prop = cell.getAttribute("data-prop");
+                const propUnit = cell.getAttribute("data-prop-unit") || "";
+                const records = JSON.parse(cell.getAttribute("data-records") || "[]");
+                panel.innerHTML = renderRecordsTable(records, prop, propUnit, dtxsid);
+            }}
 
-                    panel.innerHTML = renderRecordsTable(records, prop, propUnit, dtxsid);
-                });
-            });
-        });
+            cells.forEach(cell => {{
+                cell.addEventListener("click", function () {{
+                    selectCell(this);
+                }});
+            }});
+
+            if (datasetName && cells.length === 1) {{
+                selectCell(cells[0]);
+            }}
+        }});
     """)
 
 
@@ -312,17 +315,6 @@ def build_html_style():
             text-decoration: underline;
         }
 
-        #detailPanel {
-            margin-top: 20px;
-            padding: 12px;
-            border: 1px solid #ccc;
-            background: #fafafa;
-            width: 100%;
-            max-width: 100%;
-            box-sizing: border-box;
-            overflow: hidden;
-        }
-
         .records-wrapper {
             width: 100%;
             max-width: 100%;
@@ -352,11 +344,14 @@ def build_html_style():
             background: #f0f0f0;
         }
 
+        .records-table tr.flagged-row td {
+            background-color: #d4edda;  /* light green */
+        }
+
         .record-title {
             margin: 0 0 8px 0;
         }
     """)
-
 
 def format_experimental_parameters(parameters):
     if not parameters:
@@ -388,217 +383,105 @@ def format_experimental_parameters(parameters):
                 num = to_float(value_point_estimate)
                 formatted = get_formatted_value(False, num, 3) if num is not None else str(value_point_estimate)
                 display_value = f"{formatted} {value_unit}".strip()
-
             elif value_min is not None and value_max is not None:
                 num_min = to_float(value_min)
                 num_max = to_float(value_max)
                 formatted_min = get_formatted_value(False, num_min, 3) if num_min is not None else str(value_min)
                 formatted_max = get_formatted_value(False, num_max, 3) if num_max is not None else str(value_max)
                 display_value = f"{formatted_min} - {formatted_max} {value_unit}".strip()
-
             elif value_min is not None:
                 num_min = to_float(value_min)
                 formatted_min = get_formatted_value(False, num_min, 3) if num_min is not None else str(value_min)
                 display_value = f"{formatted_min} {value_unit}".strip()
-
             elif value_max is not None:
                 num_max = to_float(value_max)
                 formatted_max = get_formatted_value(False, num_max, 3) if num_max is not None else str(value_max)
                 display_value = f"{formatted_max} {value_unit}".strip()
-
             elif value_text is not None:
                 display_value = f"{value_text} {value_unit}".strip()
-
             else:
                 display_value = ""
 
-        if display_value != "":
-            lines.append(f"{name}: {display_value}")
+        if display_value:
+            lines.append(f"<b>{escape(name)}:</b> {escape(display_value)}")
 
-    return "\n".join(lines)
+    return "<br>".join(lines)
 
+def build_records_table_html(records, prop_name, prop_unit, dtxsid):
+    if not records:
+        return p("No records found.")
 
-def write_results_to_html(data, write_to_file=True, filename="chemical_properties.html"):
-    if not PROJECT_ROOT:
-        raise ValueError("PROJECT_ROOT environment variable is not set")
+    columns = [
+        "prop_value_display",
+        "public_source_name",
+        "public_source_original_name",
+        "literature_source_display",
+        "experimental_parameters_display",
+    ]
 
-    temp_dir = os.path.join(PROJECT_ROOT, "temp")
-    os.makedirs(temp_dir, exist_ok=True)
+    header_labels = {
+        "experimental_parameters_display": "Experimental Parameters",
+        "public_source_name": "Public Source",
+        "public_source_original_name": "Public Source Original",
+        "literature_source_display": "Literature Source",
+    }
 
-    file_path = os.path.join(temp_dir, filename)
+    with div(cls="records-wrapper"):
+        with table(cls="records-table"):
+            with thead():
+                with tr():
+                    th(
+                        prop_name,
+                        div(prop_unit, cls="unit") if prop_unit else ""
+                    )
+                    for col in columns[1:]:
+                        th(header_labels.get(col, col))
 
-    prop_units = {}
-    for dtxsid, chem in data.items():
-        for prop_name, prop_info in chem.get("properties", {}).items():
-            prop_units[prop_name] = prop_info.get("prop_unit") or ""
+            with tbody():
+                for record in records:
+                    with tr(cls="flagged-row" if record.get("flagged") and "binary" not in (prop_unit or "").lower() else None):
+                        val = record.get("prop_value_display")
+                        direct_url = record.get("direct_url")
+                        if direct_url and val not in (None, ""):
+                            with td():
+                                a(str(val), href=direct_url, target="_blank")
+                        else:
+                            td("" if val is None else str(val))
 
-    doc = document(title="Chemical Property Table")
+                        val = record.get("public_source_name") or ""
+                        if record.get("public_source_url"):
+                            with td(title=record.get("public_source_description") or ""):
+                                a(val, href=record["public_source_url"], target="_blank")
+                        else:
+                            td(val)
 
-    with doc.head:
-        meta(charset="utf-8")
-        style(build_html_style())
+                        val = record.get("public_source_original_name") or ""
+                        if record.get("public_source_original_url"):
+                            with td(title=record.get("public_source_original_description") or ""):
+                                a(val, href=record["public_source_original_url"], target="_blank")
+                        else:
+                            td(val)
 
-    with doc:
-        h2("Chemical Properties by DTXSID")
-        p("Click a property value to view the underlying records.")
+                        name = record.get("literature_source_display") or ""
+                        citation = record.get("literature_source_citation") or ""
+                        doi = record.get("literature_source_doi") or ""
 
-        build_summary_table(data, prop_units)
+                        if name:
+                            with td():
+                                if doi:
+                                    doi_url = doi if str(doi).startswith("http") else f"https://doi.org/{doi}"
+                                    a(name, href=doi_url, target="_blank")
+                                    if citation:
+                                        span(": " + citation)
+                                else:
+                                    if citation:
+                                        span(f"{name}: {citation}")
+                                    else:
+                                        span(name)
+                        else:
+                            td(citation)
 
-        h3("Selected Records")
-        div(id="detailPanel", _text="Click a value above to see its records.")
-
-        script(build_selected_records_script())
-
-    if write_to_file:
-        with open(file_path, "w", encoding="utf-8") as f:
-            f.write(doc.render())
-        return file_path
-    else:
-        return doc.render()
-
-
-
-def get_exp_data_response(identifiers=None, report_format="json", properties=None):
-    """
-    Resolve identifiers, fetch experimental property data, and write JSON/HTML reports.
-    
-    :param identifiers:
-    :param report_format:
-    :param properties: filter to only these properties (TODO)
-    """
-    RESOLVER_API = _get_env(
-        "resolver.url",
-        "RESOLVER_API",
-        default="http://resolver-api:8600/api/resolver"
-    )
-
-    sids = []
-    chem_dict = {}
-
-    if identifiers:
-        for identifier in identifiers:
-            try:
-                chemicals, code = SearchAPI.call_resolver_get(RESOLVER_API, identifier)
-                if len(chemicals) == 0:
-                    continue
-
-                sid = (chemicals[0].get("chemical") or {}).get("sid")
-                sids.append(sid)
-                chem_dict[sid] = chemicals[0]
-
-            except Exception as exc:
-                logging.exception("Resolver lookup failed for identifier=%s", identifier)
-                return JSONResponse(
-                    build_error_response(
-                        identifier,
-                        "resolver_error",
-                        "Resolver lookup failed",
-                        str(exc)
-                    ),
-                    status_code=500,
-                )
-
-            if code != 200 or not chemicals:
-                return JSONResponse(
-                    build_error_response(identifier, "not_found", f"Could not find {identifier}"),
-                    status_code=404,
-                )
-
-        print(sids)
-
-        data = fetch_property_values_grouped_by_chemical(session, sids)
-
-        output_file = write_results_to_json(data, "chemical_properties.json")
-        print(f"Wrote JSON to: {output_file}")
-
-        html_path = write_results_to_html(data, True, "chemical_properties.html")
-        print(f"Wrote HTML to: {html_path}")
-
-        return {
-            "json": output_file,
-            "html": html_path,
-            "data": data
-        }
-        
-        
-
-def get_exp_data(sids, properties=None):
-    """
-    Resolve identifiers, fetch experimental property data, and write JSON/HTML reports.
-    
-    :param sids:
-    :param properties: what properties to return TODO
-    """
-    session = getSession()
-    data = fetch_property_values_grouped_by_chemical(session, sids)
-    return data
-
-
-from sqlalchemy import text
-from collections import defaultdict
-
-def fetch_property_values(session, dtxsids):
-    main_sql = text("""
-        select
-            --row_number() over (order by dpc.dtxsid, p."name", ps.name, ls.citation) as id,
-            dpc.dtxsid,
-            dpc.dtxcid,
-            dpc.smiles,
-            p.name_ccd as prop_name,
-            'experimental' as prop_type,
-            pc.name as prop_category,
-            d."name" as dataset,
-            dpc.property_value as prop_value,
-            u.abbreviation_ccd as prop_unit,
-            pv.id as prop_value_id,
---            pv.value_original as prop_value_original,
---            pv.value_text as prop_value_text,
---            case when ps.name is not null then ps.name else ls.name end as source_name,
---            case when ps.name is not null then ps.description else ls.citation end as source_description,
---            case when ps.name is not null then ps.url else ls.doi end as source_url,
-            ps."name" as public_source_name,
-            ps.description as public_source_description,
-            ps.url as public_source_url,
-            pv.page_url as direct_url,
-            ls."name" as literature_source_name,
-            ls.citation as literature_source_citation,
-            ls.doi as literature_source_doi,
-            pv.document_name as brief_citation,
-            ps2."name" as public_source_original_name,
-            ps2.description as public_source_original_description,
-            ps2.url as public_source_original_url,
-            --current_date as export_date,
-            '2.1.1' as data_version
-        from qsar_datasets.data_points dp
-        join qsar_datasets.data_point_contributors dpc
-            on dpc.fk_data_point_id = dp.id
-        join exp_prop.property_values pv
-            on dpc.exp_prop_property_values_id = pv.id
-        left join exp_prop.literature_sources ls
-            on pv.fk_literature_source_id = ls.id
-        left join exp_prop.public_sources ps
-            on pv.fk_public_source_id = ps.id
-        left join exp_prop.public_sources ps2
-            on pv.fk_public_source_original_id = ps2.id
-        join qsar_datasets.datasets d
-            on dp.fk_dataset_id = d.id
-        join qsar_datasets.properties p
-            on d.fk_property_id = p.id
-        join qsar_datasets.datasets_in_dashboard did
-            on did.fk_property_id = d.fk_property_id
-        join qsar_datasets.units u
-            on u.id = d.fk_unit_id_contributor
-        left join qsar_datasets.properties_in_categories pic
-            on p.id = pic.fk_property_id
-        left join qsar_datasets.property_categories pc
-            on pic.fk_property_category_id = pc.id
-        where d.id = did.fk_datasets_id
-          and keep = true
-          and dpc.dtxsid = any(:dtxsids)
-    """)
-
-    result = session.execute(main_sql, {"dtxsids": dtxsids})
-    return [dict(row._mapping) for row in result]
+                        td(raw(record.get("experimental_parameters_display") or ""), style="white-space: pre-line;")
 
 
 def fetch_parameters_by_property_value_id(session, prop_value_ids):
@@ -626,8 +509,8 @@ def fetch_parameters_by_property_value_id(session, prop_value_ids):
     """)
 
     param_map = defaultdict(dict)
-
     result = session.execute(param_sql, {"prop_value_ids": prop_value_ids})
+
     for row in result:
         r = dict(row._mapping)
         prop_value_id = r["fk_property_value_id"]
@@ -641,23 +524,103 @@ def fetch_parameters_by_property_value_id(session, prop_value_ids):
             "value_min": r["value_min"],
             "value_max": r["value_max"],
             "value_error": r["value_error"],
-            "value_qualifier": r["value_qualifier"]
+            "value_qualifier": r["value_qualifier"],
         }
 
     return param_map
 
-def fetch_property_values_grouped_by_chemical(session, dtxsids):
-    '''
-    Gets the experimental data as dictionary
+
+def fetch_property_values(session, dtxcids, dataset_name=None):
+    base_sql = """
+        select
+            dp.qsar_exp_prop_property_values_id,
+            -- dpc.dtxsid,
+            -- dpc.dtxcid,
+            -- dpc.smiles,
+            split_part(dp.qsar_dtxcid, '|', 1) as dtxcid,
+            p.name_ccd as prop_name,
+            'experimental' as prop_type,
+            pc.name as prop_category,
+            d."name" as dataset,
+            dpc.property_value as prop_value,
+            pv.value_original,
+            u.abbreviation_ccd as prop_unit,
+            pv.id as prop_value_id,
+            ps."name" as public_source_name,
+            ps.description as public_source_description,
+            ps.url as public_source_url,
+            pv.page_url as direct_url,
+            ls."name" as literature_source_name,
+            ls.citation as literature_source_citation,
+            ls.doi as literature_source_doi,
+            pv.document_name as brief_citation,
+            ps2."name" as public_source_original_name,
+            ps2.description as public_source_original_description,
+            ps2.url as public_source_original_url,
+            '2.1.1' as data_version
+        from qsar_datasets.data_points dp
+        join qsar_datasets.data_point_contributors dpc
+            on dpc.fk_data_point_id = dp.id
+        join exp_prop.property_values pv
+            on dpc.exp_prop_property_values_id = pv.id
+        left join exp_prop.literature_sources ls
+            on pv.fk_literature_source_id = ls.id
+        left join exp_prop.public_sources ps
+            on pv.fk_public_source_id = ps.id
+        left join exp_prop.public_sources ps2
+            on pv.fk_public_source_original_id = ps2.id
+        join qsar_datasets.datasets d
+            on dp.fk_dataset_id = d.id
+        join qsar_datasets.properties p
+            on d.fk_property_id = p.id
+        join qsar_datasets.units u
+            on u.id = d.fk_unit_id_contributor
+        left join qsar_datasets.properties_in_categories pic
+            on p.id = pic.fk_property_id
+        left join qsar_datasets.property_categories pc
+            on pic.fk_property_category_id = pc.id
+    """
+
+    where_clauses = [
+        "keep = true",
+        # "dpc.dtxsid = any(:dtxcids)",
+        "split_part(dp.qsar_dtxcid, '|', 1) = any(:dtxcids)"
+    ]
+
+    params = {"dtxcids": dtxcids}
+
+    if dataset_name:
+        where_clauses.append('d."name" = :dataset_name')
+        params["dataset_name"] = dataset_name
+    else:
+        base_sql += """
+        join qsar_datasets.datasets_in_dashboard did
+            on did.fk_property_id = d.fk_property_id
+        """
+        where_clauses.append("d.id = did.fk_datasets_id")
+
+    sql = base_sql + "\nwhere " + "\n  and ".join(where_clauses)
     
-    :param session:
-    :param dtxsids:
-    '''
+    # print(sql)
+    # print(dtxcids)
+    result = session.execute(text(sql), params)
+    return [dict(row._mapping) for row in result]
+
+
+def is_prop_value_flagged(prop_value_id, pipe_delimited_ids):
+    if prop_value_id is None or not pipe_delimited_ids:
+        return False
+    ids = [x.strip() for x in str(pipe_delimited_ids).split("|") if x.strip()]
+    return str(prop_value_id) in ids
+
+
+def fetch_property_values_grouped_by_chemical(session, dtxcids, dataset_name=None):
     
-    rows = fetch_property_values(session, dtxsids)
+    rows = fetch_property_values(session, dtxcids, dataset_name)
 
     prop_value_ids = list({
-        row["prop_value_id"] for row in rows
+        row["prop_value_id"]
+        for row in rows
         if row.get("prop_value_id") is not None
     })
 
@@ -667,15 +630,17 @@ def fetch_property_values_grouped_by_chemical(session, dtxsids):
     temp = defaultdict(lambda: defaultdict(list))
 
     for row in rows:
+        row["flagged"] = is_prop_value_flagged(
+            row.get("prop_value_id"),
+            row.get("qsar_exp_prop_property_values_id")
+        )
+
         row["parameters"] = param_map.get(row["prop_value_id"], {})
-        
         row["experimental_parameters_display"] = format_experimental_parameters(row.get("parameters", {}))
-        
-        # Clean up bad direct_url which isnt a direct link to the record:
+
         if row.get("direct_url") == "https://ochem.eu/home/show.do":
             row["direct_url"] = None
 
-        # Precompute display fields to keep JS simple
         row["prop_value_display"] = get_formatted_value(
             row.get("prop_unit") == "Binary 0/1",
             row.get("prop_value"),
@@ -683,37 +648,198 @@ def fetch_property_values_grouped_by_chemical(session, dtxsids):
         )
         row["literature_source_display"] = row.get("brief_citation") or row.get("literature_source_name") or ""
 
-        dtxsid = row["dtxsid"]
-        prop_name = row["prop_name"]
-        temp[dtxsid][prop_name].append(row)
+        temp[row["dtxcid"]][row["prop_name"]].append(row)
 
-    for dtxsid, props in temp.items():
-        if dtxsid not in chemicals:
-            first_prop_records = next(iter(props.values()))
-            first_row = first_prop_records[0]
-            chemicals[dtxsid] = {
-                "dtxcid": first_row.get("dtxcid"),
-                "smiles": first_row.get("smiles"),
-                "properties": {}
-            }
+    for dtxcid, props in temp.items():
+        first_prop_records = next(iter(props.values()))
+        first_row = first_prop_records[0]
+
+        chemicals[dtxcid] = {
+            "dtxcid": first_row.get("dtxcid"),
+            "smiles": first_row.get("smiles"),
+            "properties": {}
+        }
 
         for prop_name, records in props.items():
             numeric_values = [
                 r["prop_value"] for r in records
                 if isinstance(r.get("prop_value"), (int, float))
             ]
-
             med = median(numeric_values) if numeric_values else None
             prop_unit = records[0].get("prop_unit") if records else None
 
-            chemicals[dtxsid]["properties"][prop_name] = {
+            chemicals[dtxcid]["properties"][prop_name] = {
                 "median_prop_value": med,
                 "prop_unit": prop_unit,
-                "records": records
+                "records": records,
             }
 
     return chemicals
-if __name__ == '__main__':
-    
 
-    get_exp_data_response(identifiers=["benzene","toluene"], report_format="json", properties=None)
+from report_creator_dict import fmt_val
+from util.chemical_image_utils import resolve_report_image_src
+
+def addChemicalTable(chemical):
+    with table(border="0", width="100%"):
+        with tbody():
+            # with tr(bgcolor="black"):
+            #     with td(colspan="2"):
+            #         font("Chemical Identifiers", color="white")
+    
+            with tr():
+                with td(valign="middle", width="170"):
+                    image_src = resolve_report_image_src(chemical, width=150, height=150)
+    
+                    if not image_src or image_src == "N/A":
+                        div("No structure image", style="border: 2px solid black; padding: 10px;")
+                    else:
+                        title = "Structural image of " + fmt_val(chemical.get("chemId"), "chemical")
+                        img(
+                            src=image_src,
+                            alt=title,
+                            title=title,
+                            height=150,
+                            width=150,
+                            border="2",
+                        )
+    
+                with td(valign="middle") as my_td:
+                    my_td += b("Preferred name:"), " " + fmt_val(chemical.get("name"), "N/A"), br()
+                    my_td += b("DTXSID:"), " " + fmt_val(chemical.get("sid"), "N/A"), br()
+                    my_td += b("DTXCID:"), " " + fmt_val(chemical.get("cid"), "N/A"), br()
+                    my_td += b("CASRN:"), " " + fmt_val(chemical.get("casrn"), "N/A"), br()
+    
+                    average_mass = chemical.get("averageMass")
+                    if fmt_val(average_mass, ""):
+                        try:
+                            mass_text = "{:.2f}".format(float(average_mass))
+                        except (TypeError, ValueError):
+                            mass_text = fmt_val(average_mass, "N/A")
+                        my_td += b("Molecular weight:"), " " + mass_text, br()
+                    else:
+                        my_td += b("Molecular weight:"), " N/A", br()
+
+def write_results_to_html(data, write_to_file=True, dataset_name=None, 
+                          filename="chemical_properties.html", chemical=None):
+    if not PROJECT_ROOT:
+        raise ValueError("PROJECT_ROOT environment variable is not set")
+
+    temp_dir = os.path.join(PROJECT_ROOT, "temp")
+    os.makedirs(temp_dir, exist_ok=True)
+
+    file_path = os.path.join(temp_dir, filename)
+    doc = document(title="Chemical Property Table")
+
+    with doc.head:
+        meta(charset="utf-8")
+        style(build_html_style())
+
+    with doc:
+        # Header block for chemical info
+
+        if dataset_name:
+            if not data:
+                p("No records found.")
+                if chemical is not None:
+                    addChemicalTable(chemical)
+            else:
+                first_dtxsid, chem = next(iter(data.items()))
+                first_prop_name, prop_info = next(iter(chem["properties"].items()))
+                records = prop_info.get("records", [])
+                prop_unit = prop_info.get("prop_unit", "")
+
+                h2(f"Raw experimental data for {first_prop_name}")
+                
+                if chemical is not None:
+                    addChemicalTable(chemical)
+
+                build_records_table_html(records, first_prop_name, prop_unit, first_dtxsid)
+        else:
+            h2("Chemical Properties by DTXSID")
+            p("Click a property value to view the underlying records.")
+
+            prop_units = {}
+            for dtxsid, chem in data.items():
+                for prop_name, prop_info in chem.get("properties", {}).items():
+                    prop_units[prop_name] = prop_info.get("prop_unit") or ""
+
+            build_summary_table(data, prop_units)
+
+            h3("Selected Records")
+            div(id="detailPanel", _text="Click a value above to see its records.")
+            script(build_selected_records_script(dataset_name))
+
+    if write_to_file:
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.write(doc.render())
+        return file_path
+    return doc.render()
+
+
+
+def get_exp_data_response(identifiers, report_format="json", properties=None, dataset_name=None):
+    RESOLVER_API = _get_env(
+        "resolver.url",
+        "RESOLVER_API",
+        default="http://resolver-api:8600/api/resolver"
+    )
+
+    sids = []
+
+    if identifiers:
+        for identifier in identifiers:
+            try:
+                chemicals, code = SearchAPI.call_resolver_get(RESOLVER_API, identifier)
+                if not chemicals:
+                    continue
+
+                sid = (chemicals[0].get("chemical") or {}).get("sid")
+                sids.append(sid)
+
+            except Exception as exc:
+                logging.exception("Resolver lookup failed for identifier=%s", identifier)
+                return JSONResponse(
+                    build_error_response(
+                        identifier,
+                        "resolver_error",
+                        "Resolver lookup failed",
+                        str(exc)
+                    ),
+                    status_code=500,
+                )
+
+            if code != 200:
+                return JSONResponse(
+                    build_error_response(identifier, "not_found", f"Could not find {identifier}"),
+                    status_code=404,
+                )
+
+        data = fetch_property_values_grouped_by_chemical(session, sids, dataset_name=dataset_name)
+
+        output_file = write_results_to_json(data, "chemical_properties.json")
+        html_path = write_results_to_html(
+            data,
+            write_to_file=True,
+            dataset_name=dataset_name,
+            filename="chemical_properties.html"
+        )
+
+        return {
+            "json": output_file,
+            "html": html_path,
+            "data": data,
+        }
+
+
+def get_exp_data(sids, properties=None, dataset_name=None):
+    session = getSession()
+    return fetch_property_values_grouped_by_chemical(session, sids, dataset_name=dataset_name)
+
+
+if __name__ == "__main__":
+    get_exp_data_response(
+        identifiers=["benzene", "toluene"],
+        report_format="json",
+        properties=None,
+        dataset_name=None
+    )
