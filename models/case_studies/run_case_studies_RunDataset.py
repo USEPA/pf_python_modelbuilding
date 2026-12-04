@@ -105,8 +105,8 @@ def run_Koc():
     # unique_identifier = 'time'
     unique_identifier = None
 
-    # write_to_db = True
-    write_to_db = False
+    write_to_db = True
+    # write_to_db = False
     dataset_name = "KOC v1 modeling"
     # dataset_name = "KOC v2 modeling"
     descriptor_set_name = "WebTEST-default"
@@ -124,26 +124,26 @@ def run_Koc():
     # ad_measure_model = [pc.Applicability_Domain_TEST_Embedding_Euclidean, pc.Applicability_Domain_TEST_Fragment_Counts]
     ad_measure_model = [pc.Applicability_Domain_TEST_Embedding_Euclidean, pc.Applicability_Domain_TEST_Fragment_Counts]
 
-    # params = runner.generate_params(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False,
-    #     ad_measure=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier,
-    #     append_to_models_folder=append_to_models_folder)
-    # runner.run(params)
+    params = runner.generate_params(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False,
+        ad_measure=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier,
+        append_to_models_folder=append_to_models_folder)
+    runner.run(params)
     #
     # for method in ['rf', 'xgb']:
-    for method in ['xgb']:
-        params = runner.generate_params(
-            unique_identifier=unique_identifier,
-            write_to_db=write_to_db,
-            dataset_name=dataset_name,
-            descriptor_set_name=descriptor_set_name,
-            splitting_name=splitting_name,
-            append_to_models_folder=append_to_models_folder,
-            qsar_method=method,
-            feature_selection=False,
-            ad_measure=ad_measure_model
-
-        )
-        runner.run(params)
+    # for method in ['xgb']:
+    #     params = runner.generate_params(
+    #         unique_identifier=unique_identifier,
+    #         write_to_db=write_to_db,
+    #         dataset_name=dataset_name,
+    #         descriptor_set_name=descriptor_set_name,
+    #         splitting_name=splitting_name,
+    #         append_to_models_folder=append_to_models_folder,
+    #         qsar_method=method,
+    #         feature_selection=False,
+    #         ad_measure=ad_measure_model
+    #
+    #     )
+    #     runner.run(params)
     # #
     #     params = runner.generate_params(dataset_name=dataset_name, qsar_method=method,
     #         feature_selection=True, ad_measure=ad_measure_model, write_to_db=write_to_db,
@@ -434,13 +434,15 @@ def run_biodeg_rifm():
     
     # dataset_name = 'exp_prop_RBIODEG_RIFM_CHEMREG' # old one from january 26
     dataset_name = 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG'  # RBIODEG no 10 day window
+    # dataset_name = 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG_2'    
     # dataset_name = 'exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG' # RBIODEG with 10 day window
-    # write_to_db = True
-    write_to_db = False
+    
+    write_to_db = True
+    # write_to_db = False
     
     unique_identifier = None
-    # descriptor_set_name = "WebTEST-default"
-    descriptor_set_name = "Mordred-default"
+    descriptor_set_name = "WebTEST-default"
+    # descriptor_set_name = "Mordred-default"
     # descriptor_set_name = "PaDEL-default"
     # descriptor_set_name = "RDKit-default"
     
@@ -452,20 +454,24 @@ def run_biodeg_rifm():
         ad_measure_model = [pc.Applicability_Domain_TEST_Embedding_Euclidean]
     
     # append_to_models_folder = ""
+    # append_to_models_folder = "_v3.0"
     append_to_models_folder = "_v3.0"
     # append_to_models_folder = "_0.001"
 
 
     descriptor_service = descriptor_set_name.replace("-default", "").lower()
-    if dataset_name == 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG': 
+    if dataset_name == 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG' or dataset_name == 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG_2': 
         tsv_file_name = f"SMILES_OECD 301F_RASD_NON CBI_v2_RBIODEG_{descriptor_service}.tsv"            
-    elif dataset_name == 'exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG':
+    elif dataset_name == 'exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG' or dataset_name == 'exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG_2':
         tsv_file_name = f"SMILES_OECD 301F_RASD_NON CBI_v2_RBIODEG_10_day_{descriptor_service}.tsv"
+    elif dataset_name == 'exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG' or dataset_name == 'exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG_resplit':
+        tsv_file_name = f"SMILES_OECD 301F_RASD_NON CBI_v2_RBIODEG_10_day2_{descriptor_service}.tsv"
+    elif dataset_name == 'exp_prop_RBIODEG_Multiclass_RIFM_2026_08_12_CHEMREG' or dataset_name == 'exp_prop_RBIODEG_Multiclass_RIFM_2026_08_12_CHEMREG_2':
+        tsv_file_name = f"SMILES_OECD 301F_RASD_NON CBI_v2_RBIODEG_multiclass_{descriptor_service}.tsv"
     else:
         print(f"handle external set name for dataset={dataset_name}")
         return
     tsv_file_path = Path(PROJECT_ROOT) / "data" / "datasets" / "RBIODEG external" / tsv_file_name         
-
 
     df_external = pd.read_csv(tsv_file_path, delimiter='\t')
     df_external = df_external.drop_duplicates(subset=["ID"], keep="first").copy()
@@ -477,27 +483,27 @@ def run_biodeg_rifm():
     # print(df_smiles_subset)
     
 
-    # params = runner.generate_params(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False,
-    #     ad_measure=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier,
-    #     append_to_models_folder=append_to_models_folder)
-    # model = runner.run(params)
-    # folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
-    # test_stats = run_test_set(df_external,model, folder)    
-    # _summarize_fragrance_results_as_excel(session, folder, dataset_name)
+    params = runner.generate_params(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False,
+        ad_measure=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier,
+        append_to_models_folder=append_to_models_folder)
+    model = runner.run(params)
+    folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
+    test_stats = _run_test_set(df_external,model, folder)    
+    _summarize_fragrance_results_as_excel(session, folder, dataset_name)
 
     # print('gcm',test_stats)
     
-    # # for method in ['rf', 'xgb']:        
-    for method in ['xgb']:
-        params = runner.generate_params(dataset_name=dataset_name, qsar_method=method, feature_selection=False,
-            descriptor_set_name=descriptor_set_name, splitting_name=splitting_name,
-            ad_measure=ad_measure_model, write_to_db=write_to_db,
-            unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)
-        model = runner.run(params)
-    
-        folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
-        test_stats = _run_test_set(df_external, model, folder)    
-        _summarize_fragrance_results_as_excel(session, folder, dataset_name)
+    # for method in ['rf', 'xgb']:        
+    # # for method in ['xgb']:
+    #     params = runner.generate_params(dataset_name=dataset_name, qsar_method=method, feature_selection=False,
+    #         descriptor_set_name=descriptor_set_name, splitting_name=splitting_name,
+    #         ad_measure=ad_measure_model, write_to_db=write_to_db,
+    #         unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)
+    #     model = runner.run(params)
+    #
+    #     folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
+    #     test_stats = _run_test_set(df_external, model, folder)    
+    #     _summarize_fragrance_results_as_excel(session, folder, dataset_name)
         
     # #
     # # # for method in ['reg','knn']:
@@ -696,16 +702,21 @@ def run_other_test_set(model, dataset_name_other):
 
 def run_biodeg_301F():
     
-    dataset_name = 'exp_prop_RBIODEG_301F v2 modeling'  # automapped one
+    # dataset_name = 'exp_prop_RBIODEG_301F v2 modeling'  # automapped one
 
-    # write_to_db = True
-    write_to_db = False
+    dataset_name = 'exp_prop_RBIODEG_301F v4 modeling'    
+    # dataset_name = 'exp_prop_RBIODEG_10_day_301F v4 modeling'
+    # dataset_name = 'exp_prop_RBIODEG_multiclass_301F v4 modeling'
+
+
+    write_to_db = True
+    # write_to_db = False
     # ad_measure_model = [pc.Applicability_Domain_TEST_Embedding_Euclidean]
 
-    # descriptor_set_name = "WebTEST-default"
+    descriptor_set_name = "WebTEST-default"
     # descriptor_set_name = "Mordred-default"
     # descriptor_set_name = "PaDEL-default"
-    descriptor_set_name = "RDKit-default"
+    # descriptor_set_name = "RDKit-default"
 
     splitting_name = "RND_REPRESENTATIVE"
     unique_identifier = None 
@@ -719,7 +730,8 @@ def run_biodeg_301F():
     
     # append_to_models_folder = ""
     # append_to_models_folder = "_0.001"
-    append_to_models_folder = "_v3.0"
+    # append_to_models_folder = "_v3.0"
+    append_to_models_folder = "_v3.0_x"
     # append_to_models_folder = "_test_xgb"
     # append_to_models_folder = "_v3.0_0.006"
     # append_to_models_folder="_bob"
@@ -734,25 +746,24 @@ def run_biodeg_301F():
     df_external = df_external.drop_duplicates(subset=["ID"], keep="first").copy()
     
 
-    dataset_name_subset = 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG'
+    dataset_name_subset = 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG_2'
     session = getSession()
     df_smiles_subset = _fetch_set_qsar_smiles(session, dataset_name_subset, 1)
     
-    
-     # if descriptor_set_name == 'WebTEST-default':    
-        # params = runner.generate_params(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False,
-        #     descriptor_set_name=descriptor_set_name, ad_measure=ad_measure_model,
-        #     write_to_db=write_to_db, unique_identifier=unique_identifier,
-        #     append_to_models_folder=append_to_models_folder)
-        # model = runner.run(params)
-        # folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
-        # test_stats = run_test_set(df_external,model, folder,df_smiles_subset)    
-        # _summarize_fragrance_results_as_excel(session, folder, dataset_name)
+    if descriptor_set_name == 'WebTEST-default' and "multiclass" not in dataset_name: 
+        params = runner.generate_params(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False,
+           descriptor_set_name=descriptor_set_name, ad_measure=ad_measure_model,
+           write_to_db=write_to_db, unique_identifier=unique_identifier,
+           append_to_models_folder=append_to_models_folder)
+        model = runner.run(params)
+        folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
+        test_stats = _run_test_set(df_external, model, folder, df_smiles_subset)    
+        _summarize_fragrance_results_as_excel(session, folder, dataset_name)
     
     #
-    # # for method in ['rf', 'xgb']:        
-    # for method in ['rf']:
-    for method in ['xgb']:
+    for method in ['rf', 'xgb']:        
+    # # for method in ['rf']:
+    # # for method in ['xgb']:
         params = runner.generate_params(dataset_name=dataset_name, qsar_method=method, feature_selection=False,
                 descriptor_set_name=descriptor_set_name, splitting_name=splitting_name,
                 ad_measure=ad_measure_model, write_to_db=write_to_db,
@@ -789,11 +800,8 @@ def run_biodeg_301F():
     folder = os.path.join(PROJECT_ROOT, "data", "models" + append_to_models_folder, dataset_name)
     excel_path_merged= os.path.join(folder, "model_stats_all.xlsx")
     _saveMergedStats(df_stats, df_stats_fragrance, excel_path_merged)
-    
-    
+        
     # _calculate_fragrance_stats(dataset_name, append_to_models_folder, 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG')
-
-
 
 
 
@@ -1052,17 +1060,21 @@ def main():
     # _full_test_mte()
     
     # Run Functions?
-    run_example()
+    # run_example()
     # run_Koc()
     # run_BCF()
     # run_Koc_knn_ga()
     # run_fish_tox()
     # run_fish_tox_2()
-    # run_biodeg_rifm() # need external set data file
-    # run_RIFM_model_on_ECHA_test_set()
     # run_continuous_model_on_test_set()
     # run_percentage_biodegradation()
+    
+    run_biodeg_rifm() # need external set data file
     # run_biodeg_301F() # need external set data file
+
+    # run_RIFM_model_on_ECHA_test_set()
+
+    
     # run_pchem()
     # run_biodeg_nite()
 
