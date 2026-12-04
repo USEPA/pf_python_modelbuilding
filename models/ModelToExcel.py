@@ -18,6 +18,8 @@ import os
 import traceback
 import json
 from sklearn2pmml.pipeline import PMMLPipeline as PMMLPipeline
+from sklearn.metrics import confusion_matrix
+
 from model_ws_db_utilities import ModelInitializer
 from models.case_studies.run_model_building import runAD, set_hyper_parameters
 from models.ModelBuilder import Model
@@ -55,13 +57,13 @@ load_dotenv("../personal.env")
 PROJECT_ROOT = os.getenv("PROJECT_ROOT")
 
 pd.options.mode.chained_assignment = None  # default='warn'
-warnings.filterwarnings("ignore", category=FutureWarning, 
+warnings.filterwarnings("ignore", category=FutureWarning,
                         message="The behavior of DataFrame concatenation with empty or all-NA entries is deprecated.*")
-
 
 # ============================================================
 # STORAGE CLASS
 # ============================================================
+
 
 @dataclass
 class ModelDataObjects:
@@ -171,11 +173,11 @@ class ModelDataObjects:
 
         else:
             logging.debug("Not initialized with model_id or model, manual initialization required")
-        
 
 # ============================================================
 # EXCEL FORMATTING HELPER CLASS
 # ============================================================
+
 
 class ExcelFormatter:
     """Handles Excel formatting, column management, filtering, and layout operations.
@@ -192,7 +194,7 @@ class ExcelFormatter:
         col_width_pad: int=6,
         min_col_width: int=8,
         how: str="header",
-        first_col_format: Optional[Format] = None
+        first_col_format: Optional[Format]=None
         ) -> list[int]:
         """Set column widths in Excel sheet based on content.
         
@@ -238,9 +240,9 @@ class ExcelFormatter:
         writer: ExcelWriter,
         sheet_name: str,
         df: pd.DataFrame,
-        columns: Optional[list[str]] = None,
-        sig_figs: Union[int, str] = 3,
-        col_widths: Optional[list[int]] = None
+        columns: Optional[list[str]]=None,
+        sig_figs: Union[int, str]=3,
+        col_widths: Optional[list[int]]=None
         ) -> Optional[pd.DataFrame]:
         """Set numerical columns to have the desired number of significant figures.
         
@@ -274,7 +276,7 @@ class ExcelFormatter:
                 worksheet.set_column(col_idx, col_idx, col_width, sig_fig_format)
 
     @staticmethod
-    def get_header_row(has_subtotals: bool = False, has_superheaders: bool = False) -> int:
+    def get_header_row(has_subtotals: bool=False, has_superheaders: bool=False) -> int:
         """Get the row number where column headers are located.
         
         Args:
@@ -289,7 +291,7 @@ class ExcelFormatter:
         return 2 if has_subtotals else 0
     
     @staticmethod
-    def get_data_start_row(has_subtotals: bool = False, has_superheaders: bool = False) -> int:
+    def get_data_start_row(has_subtotals: bool=False, has_superheaders: bool=False) -> int:
         """Get the row number where data starts (first row after headers).
         
         Args:
@@ -329,7 +331,7 @@ class ExcelFormatter:
         logging.debug(f"Added SUBTOTAL formulas to {sheet_name} with {ncols} columns")
 
     @staticmethod
-    def add_filter(writer: ExcelWriter, sheet_name: str, df: pd.DataFrame, has_subtotals: bool = False, has_superheaders: bool = False) -> None:
+    def add_filter(writer: ExcelWriter, sheet_name: str, df: pd.DataFrame, has_subtotals: bool=False, has_superheaders: bool=False) -> None:
         """Add autofilter dropdown to header row for easy data filtering.
         
         Args:
@@ -413,7 +415,7 @@ class ExcelFormatter:
         target_sheet: str,
         df_source: pd.DataFrame,
         df_target: pd.DataFrame,
-        link_column: str = "Exp Prop ID",
+        link_column: str="Exp Prop ID",
         has_subtotals: bool=True,
         source_has_superheaders: bool=False,
         target_has_superheaders: bool=False
@@ -433,7 +435,6 @@ class ExcelFormatter:
             link_column: Column name to match on (must exist in both dataframes)
         """
         logging.debug(f"Processing hyperlinks for {source_sheet}")
-        
         
         if df_source is None or df_source.empty:
             logging.error(f"Source dataframe {source_sheet} is empty or None. Skipping hyperlinks.")
@@ -516,10 +517,10 @@ class ExcelFormatter:
         
         logging.debug(f"Added {hyperlinks_added} hyperlinks from {source_sheet} to {target_sheet} ({unmatched_count} unmatched)")
 
-
 # ============================================================
 # CHART BUILDER HELPER CLASS
 # ============================================================
+
 
 class ChartBuilder:
     """Handles chart creation and axis calculations for prediction plots.
@@ -703,7 +704,7 @@ class ChartBuilder:
         chart = workbook.add_chart({"type":"scatter", "subtype":"straight_with_markers"})
         title = f"{sheet_name} for {property_name}" if property_name is not None else f"{y_col.capitalize()} vs {x_col.capitalize()}"
         title_len = len(title)
-        title_font_size = 18 - 2*(title_len // 20)
+        title_font_size = 18 - 2 * (title_len // 20)
         # series_name = f"{y_col.capitalize()} vs {x_col.capitalize()}"
         series_name = f"Predicted vs Observed"
         chart.set_title({
@@ -791,6 +792,77 @@ class ChartBuilder:
         else:
             worksheet_plot.insert_chart(0, 0, chart, {'x_scale': 1.0, 'y_scale': 1.0})
     
+    # @staticmethod
+    # def add_confusion_matrix(
+    #     workbook: Workbook,
+    #     sheet_name: str,
+    #     sheet_name_plot: str,
+    #     worksheet: Worksheet,
+    #     worksheet_plot: Worksheet,
+    #     df: pd.DataFrame,
+    #     x_col: str,
+    #     y_col: str,
+    #     x_col_idx: int,
+    #     y_col_idx: int,
+    #     x_col_name: str,
+    #     y_col_name: str,
+    #     property_name: Optional[str],
+    #     property_units: str,
+    #     nrows: int,
+    #     data_start_row: int,
+    #     yx_offset_rows: int,
+    #     chart_size_px: int
+    # ) -> None:
+    #     """Add a confusion matrix for binary or 3-class classification models."""
+    #
+    #     # Keep only valid rows
+    #     y_true = pd.to_numeric(df[x_col], errors="coerce")
+    #     y_pred = pd.to_numeric(df[y_col], errors="coerce")
+    #
+    #     print(y_pred)
+    #
+    #
+    #     valid = y_true.notna() & y_pred.notna()
+    #     y_true = y_true[valid].astype(int)
+    #     y_pred = y_pred[valid].astype(int)
+    #
+    #     classes = sorted(set(y_true.unique()).union(set(y_pred.unique())))
+    #
+    #     if len(classes) not in (2, 3):
+    #         raise ValueError(
+    #             f"Expected 2 or 3 classes, got {classes}"
+    #         )
+    #
+    #     # Build confusion matrix
+    #     cm = pd.crosstab(y_true, y_pred, rownames=["Experimental"], colnames=["Predicted"])
+    #     cm = cm.reindex(index=classes, columns=classes, fill_value=0)
+    #
+    #     # Worksheet layout
+    #     chart_start_col = len(df.columns)
+    #     worksheet.set_column(chart_start_col + 1, chart_start_col + 4, 18)
+    #
+    #     centered = workbook.add_format({"align": "center", "valign": "vcenter", "bold": True})
+    #     green = workbook.add_format({"fg_color": "#00B04F", "align": "center", "valign": "vcenter"})
+    #     red = workbook.add_format({"fg_color": "#FF0000", "align": "center", "valign": "vcenter"})
+    #
+    #     freq_row_start = 0
+    #     freq_col_start = chart_start_col + 2
+    #
+    #     worksheet.write_string(freq_row_start, freq_col_start - 1, "Confusion Matrix", centered)
+    #
+    #     # Column headers
+    #     for j, cls in enumerate(classes):
+    #         worksheet.write_string(freq_row_start, freq_col_start + j, f"Predicted {cls}", centered)
+    #
+    #     # Row headers and matrix values
+    #     for i, cls_i in enumerate(classes):
+    #         worksheet.write_string(freq_row_start + i + 1, freq_col_start - 1, f"Experimental {cls_i}", centered)
+    #
+    #         for j, cls_j in enumerate(classes):
+    #             val = int(cm.loc[cls_i, cls_j])
+    #             fmt = green if i == j else red
+    #             worksheet.write_number(freq_row_start + i + 1, freq_col_start + j, val, fmt)
+
     @staticmethod
     def add_confusion_matrix(
         workbook: Workbook,
@@ -812,53 +884,90 @@ class ChartBuilder:
         yx_offset_rows: int,
         chart_size_px: int
     ) -> None:
-        """Add a confusion matrix for binary or 3-class classification models."""
-        
-        # Keep only valid rows
-        y_true = pd.to_numeric(df[x_col], errors="coerce")
-        y_pred = pd.to_numeric(df[y_col], errors="coerce")
-
-        valid = y_true.notna() & y_pred.notna()
-        y_true = y_true[valid].astype(int)
-        y_pred = y_pred[valid].astype(int)
-
-        classes = sorted(set(y_true.unique()).union(set(y_pred.unique())))
-
-        if len(classes) not in (2, 3):
-            raise ValueError(
-                f"Expected 2 or 3 classes, got {classes}"
-            )
-
-        # Build confusion matrix
-        cm = pd.crosstab(y_true, y_pred, rownames=["Experimental"], colnames=["Predicted"])
-        cm = cm.reindex(index=classes, columns=classes, fill_value=0)
-
+        """Add a confusion matrix for binary or 3-class classification models.
+    
+        - For 2-class problems:
+            * y_pred may be {0,1}
+            * or probabilities in [0,1], converted using threshold 0.5
+        - For 3-class problems:
+            * y_pred must be integer class labels {0,1,2}
+        """
+    
+        def to_labels(series: pd.Series, is_binary_pred: bool) -> pd.Series:
+            s = pd.to_numeric(series, errors="coerce")
+            if is_binary_pred:
+                # If values look like probabilities, threshold them.
+                # If already integer labels 0/1, this still works.
+                s = s.where(s.isna(), (s >= 0.5).astype(int))
+            return s
+    
+        # Convert to numeric
+        y_true_raw = pd.to_numeric(df[x_col], errors="coerce")
+        y_pred_raw = pd.to_numeric(df[y_col], errors="coerce")
+    
+        # Keep rows where true label exists; prediction handled later
+        valid = y_true_raw.notna() & y_pred_raw.notna()
+        y_true_raw = y_true_raw[valid]
+        y_pred_raw = y_pred_raw[valid]
+    
+        # Determine class structure from y_true
+        true_classes = sorted(set(y_true_raw.dropna().astype(int).unique()))
+        n_classes = len(true_classes)
+    
+        if n_classes not in (2, 3):
+            raise ValueError(f"Expected 2 or 3 classes in y_true, got {true_classes}")
+    
+        # Handle predictions
+        if n_classes == 2:
+            # binary: allow either labels or probabilities
+            y_true = y_true_raw.astype(int)
+            y_pred = y_pred_raw.copy()
+    
+            # If predictions are probabilities, threshold them.
+            # Also safe for 0/1 integer predictions.
+            # If there are values outside [0,1], keep them as-is? Here we force labels.
+            if y_pred.dropna().between(0, 1).all():
+                y_pred = (y_pred >= 0.5).astype(int)
+            else:
+                # assume already labels
+                y_pred = y_pred.astype(int)
+    
+            labels = [0, 1]
+    
+        else:
+            # 3-class: predictions should be class labels 0/1/2
+            y_true = y_true_raw.astype(int)
+            y_pred = y_pred_raw.astype(int)
+            labels = [0, 1, 2]
+    
+        # Confusion matrix
+        cm = confusion_matrix(y_true, y_pred, labels=labels)
+    
         # Worksheet layout
         chart_start_col = len(df.columns)
         worksheet.set_column(chart_start_col + 1, chart_start_col + 4, 18)
-
+    
         centered = workbook.add_format({"align": "center", "valign": "vcenter", "bold": True})
         green = workbook.add_format({"fg_color": "#00B04F", "align": "center", "valign": "vcenter"})
         red = workbook.add_format({"fg_color": "#FF0000", "align": "center", "valign": "vcenter"})
-
+    
         freq_row_start = 0
         freq_col_start = chart_start_col + 2
-
+    
         worksheet.write_string(freq_row_start, freq_col_start - 1, "Confusion Matrix", centered)
-
+    
         # Column headers
-        for j, cls in enumerate(classes):
+        for j, cls in enumerate(labels):
             worksheet.write_string(freq_row_start, freq_col_start + j, f"Predicted {cls}", centered)
-
+    
         # Row headers and matrix values
-        for i, cls_i in enumerate(classes):
+        for i, cls_i in enumerate(labels):
             worksheet.write_string(freq_row_start + i + 1, freq_col_start - 1, f"Experimental {cls_i}", centered)
-
-            for j, cls_j in enumerate(classes):
-                val = int(cm.loc[cls_i, cls_j])
+    
+            for j, cls_j in enumerate(labels):
+                val = int(cm[i, j])
                 fmt = green if i == j else red
                 worksheet.write_number(freq_row_start + i + 1, freq_col_start + j, val, fmt)
-
 
     @staticmethod
     def add_plot(
@@ -867,18 +976,18 @@ class ChartBuilder:
         sheet_name: str,
         sheet_name_plot: str,
         df: pd.DataFrame,
-        is_binary: bool = False,
-        x_col: Optional[str] = None,
-        y_col: Optional[str] = None,
+        is_binary: bool=False,
+        x_col: Optional[str]=None,
+        y_col: Optional[str]=None,
         chart_size_px: int=520,
         pad_ratio: float=0.02,
         integer_ticks: bool=True,
         log_plot: bool=True,
         yx_offset_rows: int=3,
-        property_name: Optional[str] = None,
-        property_units: Optional[str] = None,
-        has_subtotals: bool = False,
-        has_superheaders: bool = False) -> None:
+        property_name: Optional[str]=None,
+        property_units: Optional[str]=None,
+        has_subtotals: bool=False,
+        has_superheaders: bool=False) -> None:
         """Add a scatter plot comparing predicted vs observed/experimental values.
         
         Creates a square scatter plot with equal axes, data points, and y=x reference line.
@@ -942,10 +1051,10 @@ class ChartBuilder:
         else:
             ChartBuilder.add_confusion_matrix(workbook, sheet_name, sheet_name_plot, worksheet, worksheet_plot, df, x_col, y_col, x_col_idx, y_col_idx, x_col_name, y_col_name, property_name, property_units, nrows, data_start_row, yx_offset_rows, chart_size_px)
 
-
 # ============================================================
 # DATA QUERIER HELPER CLASS
 # ============================================================
+
 
 class DataQuerier:
     """Handles database connections and data retrieval for models and experimental data.
@@ -957,16 +1066,16 @@ class DataQuerier:
     
     def __init__(
             self,
-            model_id: Optional[int] = None,
-            engine: Optional[Engine] = None,
-            session: Optional[Session] = None,
-            query_args: Optional[dict[str, dict[str, Any]]] = None,
-            model: Optional[Model] = None,
-            df_pv: Optional[pd.DataFrame] = None,
-            df_pv_external: Optional[pd.DataFrame] = None,
-            df_gmd: Optional[pd.DataFrame] = None,
-            df_gmd_external: Optional[pd.DataFrame] = None,
-            experimental_parameters: Optional[pd.DataFrame] = None
+            model_id: Optional[int]=None,
+            engine: Optional[Engine]=None,
+            session: Optional[Session]=None,
+            query_args: Optional[dict[str, dict[str, Any]]]=None,
+            model: Optional[Model]=None,
+            df_pv: Optional[pd.DataFrame]=None,
+            df_pv_external: Optional[pd.DataFrame]=None,
+            df_gmd: Optional[pd.DataFrame]=None,
+            df_gmd_external: Optional[pd.DataFrame]=None,
+            experimental_parameters: Optional[pd.DataFrame]=None
         ):
         """Initialize DataQuerier for database access and data retrieval.
 
@@ -1026,7 +1135,7 @@ class DataQuerier:
             logging.error(f"Failed to query results dictionary: {e}")
 
     @staticmethod
-    def getEngine(connect_args: Optional[dict] = {}) -> Engine:
+    def getEngine(connect_args: Optional[dict]={}) -> Engine:
         """Create SQLAlchemy engine for PostgreSQL connection.
         
         Uses environment variables for database credentials:
@@ -1058,7 +1167,7 @@ class DataQuerier:
         return engine
 
     @staticmethod
-    def getSession(engine: Engine = None) -> Session:
+    def getSession(engine: Engine=None) -> Session:
         """Create SQLAlchemy session for database queries.
         
         Args:
@@ -1113,11 +1222,11 @@ class DataQuerier:
     def get_average_within_chemical_std(
         df_pv: pd.DataFrame,
         property_name: str,
-        smiles_col: str = "canon_qsar_smiles",
-        value_col: str = "prop_value",
-        units_col: str = "prop_unit",
-        qsar_units_col: str = "qsar_property_unit",
-        mol_weight_col: str = "mapped_mol_weight"
+        smiles_col: str="canon_qsar_smiles",
+        value_col: str="prop_value",
+        units_col: str="prop_unit",
+        qsar_units_col: str="qsar_property_unit",
+        mol_weight_col: str="mapped_mol_weight"
     ) -> float:
         """
         Compute the average standard deviation of prop_value across chemicals.
@@ -1189,7 +1298,7 @@ class DataQuerier:
         if self.model is not None:
             return self.model
 
-        try:            
+        try: 
             logging.debug(f"Loading model {self.model_id} from database")
             initializer: ModelInitializer = ModelInitializer()
             model: Model = initializer.initModel(self.model_id)
@@ -1214,7 +1323,7 @@ class DataQuerier:
             traceback.print_exc()
             return None
 
-    def query_df_pv(self, external: bool = False, snapshot_id: int = 4, duplicate_strategy: str = "id_suffix") -> Optional[pd.DataFrame]:
+    def query_df_pv(self, external: bool=False, snapshot_id: int=4, duplicate_strategy: str="id_suffix") -> Optional[pd.DataFrame]:
         """Query property values dataframe from the database using ExpDataGetter.
         
         Args:
@@ -1274,7 +1383,7 @@ class DataQuerier:
             traceback.print_exc()
             return None
 
-    def query_df_gmd(self, external: bool = False) -> Optional[pd.DataFrame]:
+    def query_df_gmd(self, external: bool=False) -> Optional[pd.DataFrame]:
         """Query descriptor values (molecular properties) dataframe from the database.
         
         Args:
@@ -1459,6 +1568,11 @@ class DataQuerier:
             "Number of Variables": [len(model.embedding)],
             "Applicability Domain": [model.applicabilityDomainName]
         }
+        
+        if pd.isna(avg_std) or avg_std == 0.0: #when have binary or multiclass it's zero
+            summary_dict.pop("Average Standard Deviation of Property Value")
+        
+        
         if getattr(model, "external_dataset_name", False):
             summary_dict["External Dataset Name"] = [model.external_dataset_name]
             summary_dict["External Dataset Description"] = [model.external_dataset_description]
@@ -2009,10 +2123,10 @@ class DataQuerier:
 
         return external_predictions_df
 
-
 # ============================================================
 # DATA TRANSFORMER HELPER CLASS
 # ============================================================
+
 
 class DataTransformer:
     """Handles data transformation, formatting, and dataframe generation for Excel sheets.
@@ -2172,7 +2286,7 @@ class DataTransformer:
         return df_result
 
     @staticmethod
-    def get_cover_sheet_df(results_dict: Dict[str, Any], df_pv: pd.DataFrame = None) -> pd.DataFrame:
+    def get_cover_sheet_df(results_dict: Dict[str, Any], df_pv: pd.DataFrame=None) -> pd.DataFrame:
         """Generate cover sheet dataframe from model results dictionary.
         
         Args:
@@ -2462,7 +2576,7 @@ class DataTransformer:
         return records_df
 
     @staticmethod
-    def get_superheaders(records_df: pd.DataFrame, experimental_details_columns: Optional[list] = None) -> dict:
+    def get_superheaders(records_df: pd.DataFrame, experimental_details_columns: Optional[list]=None) -> dict:
         """Generate logical groupings (superheaders) for records columns.
         
         Args:
@@ -2507,7 +2621,7 @@ class DataTransformer:
         return superheaders
 
     @staticmethod
-    def get_records_field_descriptions_df(experimental_parameters: Optional[pd.DataFrame] = None) -> pd.DataFrame:
+    def get_records_field_descriptions_df(experimental_parameters: Optional[pd.DataFrame]=None) -> pd.DataFrame:
         """Load field descriptions from resource file.
 
         Args:
@@ -2547,7 +2661,6 @@ class DataTransformer:
             pd.DataFrame: Descriptors with definitions, classification, and optionally coefficients.
         """
         model_descriptors_df = pd.DataFrame(results_dict["model_details"]["embedding"], columns=["Symbol"])
-                
 
         PROJECT_ROOT = os.getenv("PROJECT_ROOT")
         path_segments = [PROJECT_ROOT, "resources", "variable definitions.txt"]
@@ -2633,7 +2746,7 @@ class DataTransformer:
         return final
 
     @staticmethod
-    def get_training_cv_predictions_df(df_training_cv: pd.DataFrame, units: Optional[str] = "unitless") -> pd.DataFrame:
+    def get_training_cv_predictions_df(df_training_cv: pd.DataFrame, units: Optional[str]="unitless") -> pd.DataFrame:
         """Format training set cross-validation predictions for Excel sheet.
         
         Args:
@@ -2650,7 +2763,7 @@ class DataTransformer:
         return df_training_cv
 
     @staticmethod
-    def get_test_set_predictions_df(df_test: pd.DataFrame, actual_ads: Optional[list]=None, units: Optional[str] = "unitless") -> pd.DataFrame:
+    def get_test_set_predictions_df(df_test: pd.DataFrame, actual_ads: Optional[list]=None, units: Optional[str]="unitless") -> pd.DataFrame:
         """Format test set predictions for Excel sheet.
         
         Args:
@@ -2677,7 +2790,7 @@ class DataTransformer:
         return df_test
 
     @staticmethod
-    def get_external_predictions_df(df_ext: pd.DataFrame, ad_columns: Optional[list|str] = None, df_training: Optional[pd.DataFrame] = None, remove_log_p_descriptors: Optional[bool] = True, embedding: Optional[list[str]] = None, units: Optional[str] = "unitless") -> pd.DataFrame:
+    def get_external_predictions_df(df_ext: pd.DataFrame, ad_columns: Optional[list | str]=None, df_training: Optional[pd.DataFrame]=None, remove_log_p_descriptors: Optional[bool]=True, embedding: Optional[list[str]]=None, units: Optional[str]="unitless") -> pd.DataFrame:
         """Format external/validation set predictions for Excel sheet (DEPRECATED).
         
         This method is superseded by DataQuerier.query_external_predictions_df() which provides
@@ -2727,7 +2840,7 @@ class DataTransformer:
         Returns:
             Optional[pd.DataFrame]: Dataframe with descriptor names and coefficients, or None if model type doesn't support coefficients or extraction fails.
         """
-        try:            
+        try: 
             if model is None:
                 logging.error(f"Failed to load model")
                 return None
@@ -2833,10 +2946,10 @@ class DataTransformer:
         
         return results_dict
 
-
 # ============================================================
 # EXCEL CREATOR CLASS
 # ============================================================
+
 
 class ModelToExcel:
     """Orchestrates creation of Excel workbooks with QSAR model summary reports.
@@ -2849,16 +2962,16 @@ class ModelToExcel:
     def __init__(
             self,
             model_data_objects: ModelDataObjects,
-            excel_path: str = "summary.xlsx",
+            excel_path: str="summary.xlsx",
             # Plotting/formatting options
-            exclude_blank_columns: bool = True,
-            include_value_original: bool = False,
-            include_qc_columns: bool = False,
-            display_dropped_columns: bool = False,
-            add_subtotals: bool = True,
-            create_records_superheaders: bool = True,
-            log_plot: bool = True,
-            colors: list[str] = ["#CCFFCC", "#CCCCFF", "#FFCCCC", "#FFFFCC", "#CCFFFF"]
+            exclude_blank_columns: bool=True,
+            include_value_original: bool=False,
+            include_qc_columns: bool=False,
+            display_dropped_columns: bool=False,
+            add_subtotals: bool=True,
+            create_records_superheaders: bool=True,
+            log_plot: bool=True,
+            colors: list[str]=["#CCFFCC", "#CCCCFF", "#FFCCCC", "#FFFFCC", "#CCFFFF"]
         ) -> None:
         """Initialize ModelToExcel instance for generating QSAR model summary reports.
         
@@ -2994,28 +3107,28 @@ class ModelToExcel:
         merge_format_cv = workbook.add_format({
             "bold": True,
             "align": "center",
-            "fg_color": self.colors[0%len(self.colors)]
+            "fg_color": self.colors[0 % len(self.colors)]
         })
         merge_format_test = workbook.add_format({
             "bold": True,
             "align": "center",
-            "fg_color": self.colors[1%len(self.colors)]
+            "fg_color": self.colors[1 % len(self.colors)]
         })
         merge_format_ad = workbook.add_format({
             "bold": True,
             "align": "center",
-            "fg_color": self.colors[2%len(self.colors)]
+            "fg_color": self.colors[2 % len(self.colors)]
         })
         if has_external:
             merge_format_external = workbook.add_format({
                 "bold": True,
                 "align": "center",
-                "fg_color": self.colors[3%len(self.colors)]
+                "fg_color": self.colors[3 % len(self.colors)]
             })
             merge_format_ad_external = workbook.add_format({
                 "bold": True,
                 "align": "center",
-                "fg_color": self.colors[4%len(self.colors)]
+                "fg_color": self.colors[4 % len(self.colors)]
             })
 
         # Make section headers
@@ -3198,7 +3311,6 @@ class ModelToExcel:
     
                     img_path = os.path.join(os.getenv("PROJECT_ROOT"), "resources", "ternary_equations.png")
 
-
         ExcelFormatter.set_column_width(writer, "Statistics", statistics, how="full")
 
         try:
@@ -3278,9 +3390,9 @@ class ModelToExcel:
                             logging.debug(f"Processing superheader: {superheader}\n\t{superheaders[superheader]}\n\tMerging Range: {start_col}{superheader_row}:{end_col}{superheader_row}")
 
                             if start_col == end_col:
-                                worksheet.write_string(f"{start_col}{superheader_row}", superheader, merge_formats[i%len(merge_formats)])
+                                worksheet.write_string(f"{start_col}{superheader_row}", superheader, merge_formats[i % len(merge_formats)])
                             else:
-                                worksheet.merge_range(f"{start_col}{superheader_row}:{end_col}{superheader_row}", superheader, merge_formats[i%len(merge_formats)])
+                                worksheet.merge_range(f"{start_col}{superheader_row}:{end_col}{superheader_row}", superheader, merge_formats[i % len(merge_formats)])
                             i += 1
             
             start_row = ExcelFormatter.get_header_row(has_subtotals=add_subtotals, has_superheaders=self.create_records_superheaders)
@@ -3348,7 +3460,7 @@ class ModelToExcel:
         workbook = writer.book
         worksheet = workbook.add_worksheet("Records Field Descriptions")
 
-        startcol=0
+        startcol = 0
         if self.create_records_superheaders and self.records_df is not None:
             superheaders = getattr(self, "superheaders", None)
             external_superheaders = getattr(self, "external_superheaders", None)
@@ -3379,12 +3491,12 @@ class ModelToExcel:
                     logging.debug(f"Processing superheader: {superheader}\n\t{superheaders[superheader]}\n\tMerging Range: A{start_row}:A{end_row}")
 
                     if start_row == end_row:
-                        worksheet.write_string(f"A{start_row}", superheader, merge_formats[i%len(merge_formats)])
+                        worksheet.write_string(f"A{start_row}", superheader, merge_formats[i % len(merge_formats)])
                     else:
-                        worksheet.merge_range(f"A{start_row}:A{end_row}", superheader, merge_formats[i%len(merge_formats)])
+                        worksheet.merge_range(f"A{start_row}:A{end_row}", superheader, merge_formats[i % len(merge_formats)])
                     i += 1
 
-            startcol=1
+            startcol = 1
         
         records_field_descriptions.dropna(subset=["Field"], inplace=True)
 
@@ -3729,13 +3841,13 @@ class ModelToExcel:
                     try:
                         source_df = subset_dfs.get(config.get("sheet_name"))
                         target_df = self.records_df if config.get("source_set") in {"training", "test"} else self.external_records_df
-                        ExcelFormatter.add_hyperlinks_to_sheet(writer, config.get("sheet_name"), "Records", df_source = source_df, df_target = target_df, has_subtotals=self.add_subtotals, target_has_superheaders=self.create_records_superheaders)
+                        ExcelFormatter.add_hyperlinks_to_sheet(writer, config.get("sheet_name"), "Records", df_source=source_df, df_target=target_df, has_subtotals=self.add_subtotals, target_has_superheaders=self.create_records_superheaders)
                     except Exception as e:
                         logging.error(f"Error adding hyperlinks for subset sheet {config.get('sheet_name')}: {e}")
             
             logging.info(f"Done creating detailed Excel! (model_id = {self.model.modelId})\n\tFile: {self.excel_path}")
 
-    def update_statistics(self, upload_to_db: bool = False, session: Optional[Session] = None, user_id: Optional[str] = None) -> dict[dict[str, float]]:
+    def update_statistics(self, upload_to_db: bool=False, session: Optional[Session]=None, user_id: Optional[str]=None) -> dict[dict[str, float]]:
         """
         Update the statistics for the model and optionally upload to the database.
         """
@@ -3794,7 +3906,7 @@ class ModelToExcel:
     def _load_chemical_list_tsv(
         self,
         chemical_list_tsv: Union[str, Path],
-        id_columns: dict[str, str] = {"DTXCID": "DTXCID", "canon_qsar_smiles": "Canon QSAR SMILES", "smiles": "SMILES"},
+        id_columns: dict[str, str]={"DTXCID": "DTXCID", "canon_qsar_smiles": "Canon QSAR SMILES", "smiles": "SMILES"},
     ) -> pd.DataFrame:
         """
         Load a TSV chemical list and normalize the requested identifier columns.
@@ -4017,20 +4129,20 @@ class ModelToExcel:
         chemical_list_tsv: Union[str, Path],
         source_set: str,
         sheet_name: str,
-        id_columns: dict[str, str] = {"DTXCID": "DTXCID", "canon_qsar_smiles": "Canon QSAR SMILES", "smiles": "SMILES"},
-        match_mode: Literal["any", "all"] = "any",
-        add_subtotals: bool = True,
-        x_col: str = None,
-        y_col: str = None,
-        chart_size_px: int = 520,
-        pad_ratio: float = 0.02,
-        integer_ticks: bool = True,
-        yx_offset_rows: int = 3,
-        col_width_pad: int = 6,
-        min_col_width: int = 8,
-        property_name: Optional[str] = None,
-        property_units: Optional[str] = None,
-        overwrite: bool = False,
+        id_columns: dict[str, str]={"DTXCID": "DTXCID", "canon_qsar_smiles": "Canon QSAR SMILES", "smiles": "SMILES"},
+        match_mode: Literal["any", "all"]="any",
+        add_subtotals: bool=True,
+        x_col: str=None,
+        y_col: str=None,
+        chart_size_px: int=520,
+        pad_ratio: float=0.02,
+        integer_ticks: bool=True,
+        yx_offset_rows: int=3,
+        col_width_pad: int=6,
+        min_col_width: int=8,
+        property_name: Optional[str]=None,
+        property_units: Optional[str]=None,
+        overwrite: bool=False,
     ) -> Optional[pd.DataFrame]:
         """
         Create a subset predictions sheet filtered by a TSV chemical list.
@@ -4244,12 +4356,12 @@ class ModelToExcel:
                 outputs[cfg.get("sheet_name", "Subset Predictions")] = df
         return outputs
 
-
 # ============================================================
 # TEST FUNCTIONS AND MISCELLANEOUS STUFF
 # ============================================================
 
-def update_excel_summaries(username: str, model_ids: Optional[list[int]] = None, upload_to_db: bool = False, excel_arguments: dict = None, unique_identifier: str = None) -> None:
+
+def update_excel_summaries(username: str, model_ids: Optional[list[int]]=None, upload_to_db: bool=False, excel_arguments: dict=None, unique_identifier: str=None) -> None:
     """Update Excel summaries for the specified models.
 
     Args:
@@ -4325,7 +4437,6 @@ def query_example() -> None:
         mte.create_excel()
     except Exception as e:
         logging.error(f"Error occurred while processing model_id {model_id}: {e}")
-
 
 
 def local_example() -> None:
@@ -4467,40 +4578,40 @@ def update_models_in_db():
     
     model_ids = [
         # Physchem Models
-        1065, # HLC-XGB Martin 2024
-		1066, # WS-XGB Martin 2024
-		1067, # VP-XGB Martin 2024
-		1068, # BP-XGB Martin 2024
-		1069, # LogP-XGB Martin 2024
-		1070, # MP-XGB Martin 2024
+        1065,  # HLC-XGB Martin 2024
+		1066,  # WS-XGB Martin 2024
+		1067,  # VP-XGB Martin 2024
+		1068,  # BP-XGB Martin 2024
+		1069,  # LogP-XGB Martin 2024
+		1070,  # MP-XGB Martin 2024
         # Koc Models
-        1763, # Koc Tox-GCM Martin 2026
-        1754, # Koc Tox-RF Martin 2026
-        1756, # Koc Tox-XGB Martin 2026
-        1757, # Koc Tox-REG Martin 2026
-        1758, # Koc Tox-KNN Martin 2026
+        1763,  # Koc Tox-GCM Martin 2026
+        1754,  # Koc Tox-RF Martin 2026
+        1756,  # Koc Tox-XGB Martin 2026
+        1757,  # Koc Tox-REG Martin 2026
+        1758,  # Koc Tox-KNN Martin 2026
         # Acute Fish Toxicity
-        1887, # Koc Tox-GCM Martin 2026
-        1892, # Koc Tox-RF Martin 2026
-        1895, # Koc Tox-XGB Martin 2026
-        1896, # Koc Tox-REG Martin 2026
-        1897, # Koc Tox-KNN Martin 2026
+        1887,  # Koc Tox-GCM Martin 2026
+        1892,  # Koc Tox-RF Martin 2026
+        1895,  # Koc Tox-XGB Martin 2026
+        1896,  # Koc Tox-REG Martin 2026
+        1897,  # Koc Tox-KNN Martin 2026
         # RBIODEG 301F RIFM
-        1877, # RBIODEG RIFM-GCM Martin 2026
-        1832, # RBIODEG RIFM-RF_No_FS Martin 2026
-        1834, # RBIODEG RIFM-RF Martin 2026
-        1833, # RBIODEG RIFM-XGB_No_FS Martin 2026
-        1837, # RBIODEG RIFM-XGB Martin 2026
-        1880, # RBIODEG RIFM-REG Martin 2026
-        1845, # RBIODEG RIFM-KNN Martin 2026
+        1877,  # RBIODEG RIFM-GCM Martin 2026
+        1832,  # RBIODEG RIFM-RF_No_FS Martin 2026
+        1834,  # RBIODEG RIFM-RF Martin 2026
+        1833,  # RBIODEG RIFM-XGB_No_FS Martin 2026
+        1837,  # RBIODEG RIFM-XGB Martin 2026
+        1880,  # RBIODEG RIFM-REG Martin 2026
+        1845,  # RBIODEG RIFM-KNN Martin 2026
         # RBIODEG 301 RIFM+ECHA
-        1878, # RBIODEG RIFM+ECHA-GCM Martin 2026
-        1849, # RBIODEG RIFM+ECHA-RF_No_FS Martin 2026
-        1862, # RBIODEG RIFM+ECHA-RF Martin 2026
-        1852, # RBIODEG RIFM+ECHA-XGB_No_FS Martin 2026
-        1865, # RBIODEG RIFM+ECHA-XGB Martin 2026
-        1879, # RBIODEG RIFM+ECHA-REG Martin 2026
-        1869 # RBIODEG RIFM+ECHA-KNN Martin 2026
+        1878,  # RBIODEG RIFM+ECHA-GCM Martin 2026
+        1849,  # RBIODEG RIFM+ECHA-RF_No_FS Martin 2026
+        1862,  # RBIODEG RIFM+ECHA-RF Martin 2026
+        1852,  # RBIODEG RIFM+ECHA-XGB_No_FS Martin 2026
+        1865,  # RBIODEG RIFM+ECHA-XGB Martin 2026
+        1879,  # RBIODEG RIFM+ECHA-REG Martin 2026
+        1869  # RBIODEG RIFM+ECHA-KNN Martin 2026
     ]
     update_excel_summaries(username, model_ids, upload_to_db)
     
@@ -4539,7 +4650,6 @@ def create_pfas_update_1754():
 def main():
     # update_excel_summaries(username="weston.murdock", model_ids=[1065, 1066, 1067, 1068, 1069, 1070], upload_to_db=False)
     # query_example()
-
     
     # update_excel_summaries(username='tmarti02', [1754], upload_to_db=False)
     update_models_in_db()
