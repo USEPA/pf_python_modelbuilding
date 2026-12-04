@@ -29,6 +29,9 @@ import numpy as np
 import base64, io
 from urllib.parse import quote
 
+from typing import Final
+add_exp_link: Final[bool] = True #could move to environment variable if desired
+
 
 def createAnalogTile(analog, i, md, align):
     analog_td = td(align=align)
@@ -40,21 +43,22 @@ def createAnalogTile(analog, i, md, align):
 
     cid = analog.get("cid")
     dataset_name = md.get("datasetName", "")
-    
-    exp_url = (
-        f"/api/experimental?report_format=html"
-        f"&identifier={quote(str(cid))}"
-        f"&dataset_name={quote(str(dataset_name))}"
-    )
-    
+
     if md["propertyIsBinary"]:
         exp = get_formatted_value(True, analog["exp"], -1)
     else:
         exp = get_formatted_value(False, analog["exp"], 3)
 
-    analog_td += b("Measured: "), a(exp, href=exp_url, target="_blank"), br()
-    
-    
+    if add_exp_link:
+        exp_url = (
+            f"/api/experimental?report_format=html"
+            f"&identifier={quote(str(cid))}"
+            f"&dataset_name={quote(str(dataset_name))}"
+        )
+        analog_td += b("Measured: "), a(exp, href=exp_url, target="_blank"), br()
+    else:
+        analog_td += b("Measured: "), exp, br()
+
     if md["propertyIsBinary"]:
         pred = get_formatted_value(True, analog["pred"], -1)
         analog_td += b("Predicted: "), pred, br()
@@ -65,7 +69,14 @@ def createAnalogTile(analog, i, md, align):
     image_src = resolve_report_image_src(analog, width=150, height=150)
     if image_src:
         imgTitle = "Analog Image for " + analog["name"]
-        analog_td += img(src=image_src, border="1", alt=imgTitle, title=imgTitle, width="150", height="150"), br()
+        analog_td += img(
+            src=image_src,
+            border="1",
+            alt=imgTitle,
+            title=imgTitle,
+            width="150",
+            height="150",
+        ), br()
 
     sid = analog.get("sid")
     if isinstance(sid, str) and sid.strip():
@@ -78,6 +89,7 @@ def createAnalogTile(analog, i, md, align):
     elif "cid" in analog:
         analog_td += span(analog["cid"])
 
+    return analog_td
 
 def get_formatted_value(format_as_integer: bool, dvalue: float, nsig: int):
     if dvalue is None or (isinstance(dvalue, float) and math.isnan(dvalue)):
@@ -171,66 +183,86 @@ class ReportCreator:
         def create_model_results_table(self, report):
             md = report["modelDetails"]
             mr = report["modelResults"]
-
+        
             with table(border="0", width="100%"):
                 with tbody():
                     with tr(bgcolor="black"):
                         with td():
                             font("Model Results", color="white")
+        
                     with tr():
                         my_td = td()
-
+        
                         my_td += b("Model name:"), " " + md["modelName"]
                         link_qmrf = md["urlQMRF"]
                         link_excel = md["urlExcelSummary"]
-
+        
                         my_td += " ("
-                        my_td += a("QMRF", href=link_qmrf, title="Model summary in QSAR Model Reporting Format", target="_blank")
+                        my_td += a(
+                            "QMRF",
+                            href=link_qmrf,
+                            title="Model summary in QSAR Model Reporting Format",
+                            target="_blank",
+                        )
                         my_td += ", "
-                        my_td += a("Excel summary", href=link_excel, title="All model details in Excel format", target="_blank")
+                        my_td += a(
+                            "Excel summary",
+                            href=link_excel,
+                            title="All model details in Excel format",
+                            target="_blank",
+                        )
                         my_td += ")", br()
-
-                        my_td += b("Model method:"), a(md["modelMethod"], title=md["modelMethodDescription"], href=md["modelMethodDescriptionURL"], target="_blank"), br()
+        
+                        my_td += b("Model method:"), a(
+                            md["modelMethod"],
+                            title=md["modelMethodDescription"],
+                            href=md["modelMethodDescriptionURL"],
+                            target="_blank",
+                        ), br()
                         my_td += b("Model source:"), " " + md["modelSource"], br()
-
+        
                         my_td += b("Property name:"), " " + md["propertyName"], br()
                         my_td += b("Property description:"), " " + md["propertyDescription"], br()
-
+        
                         val_model = mr.get("experimentalValueUnitsModel")
                         is_missing = (val_model is None) or (isinstance(val_model, float) and math.isnan(val_model))
-                        
+        
                         if not is_missing:
                             str_exp_model_units = get_formatted_value(md["propertyIsBinary"], val_model, 3)
-                        
-                            cid = report.get("chemicalIdentifiers", {}).get("cid", "")
-                            dataset_name = md.get("datasetName", "")
-                        
-                            exp_url = (
-                                f"/api/experimental?report_format=html"
-                                f"&identifier={quote(str(cid))}"
-                                f"&dataset_name={quote(str(dataset_name))}"
-                            )
-                        
+        
                             my_td += b("Experimental value:"), " "
-                            my_td += a(f"{str_exp_model_units}", href=exp_url, target="_blank")
-                            my_td +=  f" {md['unitsModel']}"
-                            
+        
+                            if add_exp_link:
+                                cid = report.get("chemicalIdentifiers", {}).get("cid", "")
+                                dataset_name = md.get("datasetName", "")
+        
+                                exp_url = (
+                                    f"/api/experimental?report_format=html"
+                                    f"&identifier={quote(str(cid))}"
+                                    f"&dataset_name={quote(str(dataset_name))}"
+                                )
+                                my_td += a(f"{str_exp_model_units}", href=exp_url, target="_blank")
+                            else:
+                                my_td += str_exp_model_units
+        
+                            my_td += f" {md['unitsModel']}"
+        
                             if md["unitsDisplay"] != md["unitsModel"]:
                                 val_disp = mr.get("experimentalValueUnitsDisplay")
                                 is_disp_missing = (val_disp is None) or (isinstance(val_disp, float) and math.isnan(val_disp))
                                 if not is_disp_missing:
                                     str_exp_display_units = get_formatted_value(md["propertyIsBinary"], val_disp, 3)
                                     my_td += f" = {str_exp_display_units} {md['unitsDisplay']}"
-                        
+        
                             exp_set = mr.get("experimentalValueSet")
                             if exp_set:
                                 my_td += f" (in {exp_set.lower()} set)"
                             my_td += br()
                         else:
                             my_td += b("Experimental value:"), " N/A", br()
-
+        
                         str_pred_model_units = get_formatted_value(md["propertyIsBinary"], mr["predictionValueUnitsModel"], 3)
-
+        
                         if mr["predictionError"]:
                             my_td += b("Predicted value:"), " N/A", br()
                             my_td += b("Prediction error:"), " "
@@ -242,13 +274,13 @@ class ReportCreator:
                                 my_td += f" {str_pred_model_units} \u2794 {binary} {md['unitsModel']}"
                             else:
                                 my_td += b("Predicted value:"), " " + str_pred_model_units + " " + md["unitsModel"]
-
+        
                             if md["unitsDisplay"] != md["unitsModel"]:
                                 str_pred_display_units = get_formatted_value(md["propertyIsBinary"], mr["predictionValueUnitsDisplay"], 3)
                                 my_td += " = " + str_pred_display_units + " " + md["unitsDisplay"], br()
                             else:
                                 my_td += br()
-
+        
                             self.addApplicabilityDomains(md, mr, my_td)
 
         def addApplicabilityDomains(self, md, mr, my_td):
@@ -997,9 +1029,9 @@ table.compact td {
                 with table(border=1, cellpadding="5", cellspacing="0"):
                     caption("Results for neighbors compared with entire set")
 
-                    classes = self.compute_confusion_counts(neighborsInSet.get("neighbors", []))["classes"]
+                    # classes = self.compute_confusion_counts(neighborsInSet.get("neighbors", []))["classes"]
 
-                    if md["propertyIsBinary"] and classes == [0, 1, 2]:
+                    if md["propertyIsBinary"] and md["numCategories"] == 3:
                         with tbody():
                             with tr(style="background-color: #d3d3d3"):
                                 th("Chemicals")
