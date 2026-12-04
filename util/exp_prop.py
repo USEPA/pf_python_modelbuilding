@@ -1,3 +1,4 @@
+
 """
 Created on Aug 10, 2026
 
@@ -125,6 +126,19 @@ def build_selected_records_script(dataset_name=None):
                 return `<a href="${{safeUrl}}" target="_blank"${{titleAttr}}>${{safeText}}</a>`;
             }}
 
+            function renderExperimentalParameters(params) {{
+                if (!params) return "";
+                const keys = Object.keys(params).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+                if (!keys.length) return "";
+
+                return keys.map(key => {{
+                    const item = params[key] || {{}};
+                    const label = item.label || key;
+                    const value = item.value || "";
+                    return `<b>${{escapeHtml(label)}}:</b> ${{escapeHtml(value)}}`;
+                }}).join("<br>");
+            }}
+
             function renderRecordsTable(records, propName, propUnit, dtxsid) {{
                 if (!records || records.length === 0) {{
                     return "<p>No records found.</p>";
@@ -134,6 +148,7 @@ def build_selected_records_script(dataset_name=None):
 
                 const columns = [
                     "prop_value_display",
+                    "value_original",
                     "public_source_name",
                     "public_source_original_name",
                     "literature_source_display",
@@ -141,10 +156,11 @@ def build_selected_records_script(dataset_name=None):
                 ];
 
                 const headerLabels = {{
-                    "experimental_parameters_display": "Experimental Parameters",
+                    "value_original": "Original Value",
                     "public_source_name": "Public Source",
                     "public_source_original_name": "Public Source Original",
-                    "literature_source_display": "Literature Source"
+                    "literature_source_display": "Literature Source",
+                    "experimental_parameters_display": "Experimental Parameters"
                 }};
 
                 let html = `<h4 class="record-title">${{escapeHtml(dtxsid)}} — ${{escapeHtml(propName)}} (dataset = ${{escapeHtml(datasetNameFromRecords)}})</h4>`;
@@ -167,7 +183,6 @@ def build_selected_records_script(dataset_name=None):
 
                     html += `<tr class="${{rowClass}}">`;
 
-                    // prop_value_display
                     {{
                         const val = record["prop_value_display"];
                         const directUrl = record["direct_url"];
@@ -178,7 +193,11 @@ def build_selected_records_script(dataset_name=None):
                         }}
                     }}
 
-                    // public_source_name
+                    {{
+                        const val = record["value_original"];
+                        html += `<td>${{escapeHtml(val == null ? "" : val)}}</td>`;
+                    }}
+
                     {{
                         const val = record["public_source_name"] || "";
                         if (record["public_source_url"]) {{
@@ -190,7 +209,6 @@ def build_selected_records_script(dataset_name=None):
                         }}
                     }}
 
-                    // public_source_original_name
                     {{
                         const val = record["public_source_original_name"] || "";
                         if (record["public_source_original_url"]) {{
@@ -202,7 +220,6 @@ def build_selected_records_script(dataset_name=None):
                         }}
                     }}
 
-                    // literature_source_display
                     {{
                         const name = record["literature_source_display"] || "";
                         const citation = record["literature_source_citation"] || "";
@@ -229,10 +246,9 @@ def build_selected_records_script(dataset_name=None):
                         }}
                     }}
 
-                    // experimental_parameters_display
                     {{
-                        const val = record["experimental_parameters_display"] || "";
-                        html += `<td style="white-space: pre-line;">${{escapeHtml(val)}}</td>`;
+                        const params = record["experimental_parameters_display"] || {{}};
+                        html += `<td style="white-space: pre-line;">${{renderExperimentalParameters(params)}}</td>`;
                     }}
 
                     html += '</tr>';
@@ -345,7 +361,7 @@ def build_html_style():
         }
 
         .records-table tr.flagged-row td {
-            background-color: #d4edda;  /* light green */
+            background-color: #d4edda;
         }
 
         .record-title {
@@ -353,12 +369,16 @@ def build_html_style():
         }
     """)
 
+
 def format_experimental_parameters(parameters):
     if not parameters:
-        return ""
+        return {}
 
-    lines = []
-    for name, parameterValue in parameters.items():
+    result = {}
+
+    for name in sorted(parameters.keys(), key=lambda x: str(x).lower()):
+        parameterValue = parameters[name]
+
         if name.strip().lower() == "pubchem cid":
             continue
 
@@ -403,9 +423,14 @@ def format_experimental_parameters(parameters):
                 display_value = ""
 
         if display_value:
-            lines.append(f"<b>{escape(name)}:</b> {escape(display_value)}")
+            result[name] = {
+                "label": name,
+                "value": display_value,
+                "display_html": f"<b>{escape(name)}:</b> {escape(display_value)}",
+            }
 
-    return "<br>".join(lines)
+    return result
+
 
 def build_records_table_html(records, prop_name, prop_unit, dtxsid):
     if not records:
@@ -413,6 +438,7 @@ def build_records_table_html(records, prop_name, prop_unit, dtxsid):
 
     columns = [
         "prop_value_display",
+        "value_original",
         "public_source_name",
         "public_source_original_name",
         "literature_source_display",
@@ -420,10 +446,12 @@ def build_records_table_html(records, prop_name, prop_unit, dtxsid):
     ]
 
     header_labels = {
-        "experimental_parameters_display": "Experimental Parameters",
+        "prop_value_display": prop_name,
+        "value_original": "Original Value",
         "public_source_name": "Public Source",
         "public_source_original_name": "Public Source Original",
         "literature_source_display": "Literature Source",
+        "experimental_parameters_display": "Experimental Parameters",
     }
 
     with div(cls="records-wrapper"):
@@ -447,6 +475,9 @@ def build_records_table_html(records, prop_name, prop_unit, dtxsid):
                                 a(str(val), href=direct_url, target="_blank")
                         else:
                             td("" if val is None else str(val))
+
+                        original_val = record.get("value_original")
+                        td("" if original_val in (None, "") else str(original_val))
 
                         val = record.get("public_source_name") or ""
                         if record.get("public_source_url"):
@@ -481,7 +512,16 @@ def build_records_table_html(records, prop_name, prop_unit, dtxsid):
                         else:
                             td(citation)
 
-                        td(raw(record.get("experimental_parameters_display") or ""), style="white-space: pre-line;")
+                        params = record.get("experimental_parameters_display") or {}
+                        if params:
+                            html = "<br>".join(
+                                params[key]["display_html"]
+                                for key in sorted(params.keys(), key=lambda x: str(x).lower())
+                                if params[key].get("display_html")
+                            )
+                            td(raw(html), style="white-space: pre-line;")
+                        else:
+                            td("")
 
 
 def fetch_parameters_by_property_value_id(session, prop_value_ids):
@@ -534,9 +574,6 @@ def fetch_property_values(session, dtxcids, dataset_name=None):
     base_sql = """
         select
             dp.qsar_exp_prop_property_values_id,
-            -- dpc.dtxsid,
-            -- dpc.dtxcid,
-            -- dpc.smiles,
             split_part(dp.qsar_dtxcid, '|', 1) as dtxcid,
             p.name_ccd as prop_name,
             'experimental' as prop_type,
@@ -583,7 +620,6 @@ def fetch_property_values(session, dtxcids, dataset_name=None):
 
     where_clauses = [
         "keep = true",
-        # "dpc.dtxsid = any(:dtxcids)",
         "split_part(dp.qsar_dtxcid, '|', 1) = any(:dtxcids)"
     ]
 
@@ -600,9 +636,6 @@ def fetch_property_values(session, dtxcids, dataset_name=None):
         where_clauses.append("d.id = did.fk_datasets_id")
 
     sql = base_sql + "\nwhere " + "\n  and ".join(where_clauses)
-    
-    # print(sql)
-    # print(dtxcids)
     result = session.execute(text(sql), params)
     return [dict(row._mapping) for row in result]
 
@@ -615,7 +648,6 @@ def is_prop_value_flagged(prop_value_id, pipe_delimited_ids):
 
 
 def fetch_property_values_grouped_by_chemical(session, dtxcids, dataset_name=None):
-    
     rows = fetch_property_values(session, dtxcids, dataset_name)
 
     prop_value_ids = list({
@@ -676,20 +708,18 @@ def fetch_property_values_grouped_by_chemical(session, dtxcids, dataset_name=Non
 
     return chemicals
 
+
 from report_creator_dict import fmt_val
 from util.chemical_image_utils import resolve_report_image_src
+
 
 def addChemicalTable(chemical):
     with table(border="0", width="100%"):
         with tbody():
-            # with tr(bgcolor="black"):
-            #     with td(colspan="2"):
-            #         font("Chemical Identifiers", color="white")
-    
             with tr():
                 with td(valign="middle", width="170"):
                     image_src = resolve_report_image_src(chemical, width=150, height=150)
-    
+
                     if not image_src or image_src == "N/A":
                         div("No structure image", style="border: 2px solid black; padding: 10px;")
                     else:
@@ -702,13 +732,13 @@ def addChemicalTable(chemical):
                             width=150,
                             border="2",
                         )
-    
+
                 with td(valign="middle") as my_td:
                     my_td += b("Preferred name:"), " " + fmt_val(chemical.get("name"), "N/A"), br()
                     my_td += b("DTXSID:"), " " + fmt_val(chemical.get("sid"), "N/A"), br()
                     my_td += b("DTXCID:"), " " + fmt_val(chemical.get("cid"), "N/A"), br()
                     my_td += b("CASRN:"), " " + fmt_val(chemical.get("casrn"), "N/A"), br()
-    
+
                     average_mass = chemical.get("averageMass")
                     if fmt_val(average_mass, ""):
                         try:
@@ -719,7 +749,8 @@ def addChemicalTable(chemical):
                     else:
                         my_td += b("Molecular weight:"), " N/A", br()
 
-def write_results_to_html(data, write_to_file=True, dataset_name=None, 
+
+def write_results_to_html(data, write_to_file=True, dataset_name=None,
                           filename="chemical_properties.html", chemical=None):
     if not PROJECT_ROOT:
         raise ValueError("PROJECT_ROOT environment variable is not set")
@@ -735,8 +766,6 @@ def write_results_to_html(data, write_to_file=True, dataset_name=None,
         style(build_html_style())
 
     with doc:
-        # Header block for chemical info
-
         if dataset_name:
             if not data:
                 p("No records found.")
@@ -749,7 +778,7 @@ def write_results_to_html(data, write_to_file=True, dataset_name=None,
                 prop_unit = prop_info.get("prop_unit", "")
 
                 h2(f"Raw experimental data for {first_prop_name}")
-                
+
                 if chemical is not None:
                     addChemicalTable(chemical)
 
@@ -774,7 +803,6 @@ def write_results_to_html(data, write_to_file=True, dataset_name=None,
             f.write(doc.render())
         return file_path
     return doc.render()
-
 
 
 def get_exp_data_response(identifiers, report_format="json", properties=None, dataset_name=None):
