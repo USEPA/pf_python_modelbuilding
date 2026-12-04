@@ -70,6 +70,74 @@ class RunDatasetComparisonInputTests(unittest.TestCase):
         self.assertFalse(params.write_excel_files)
         self.assertFalse(params.write_results_dict)
 
+    def test_prepare_params_accepts_hyperparameter_grid_override(self):
+        grid = {"estimator__n_estimators": [10, 100]}
+        configuration = {
+            "dataset_name": "test",
+            "qsar_method": "rf",
+            "hyperparameters": {"hyperparameter_grid": grid},
+        }
+        runner = RunDataset()
+
+        with patch.object(runner, "post_init"):
+            params = ModelComparison()._prepare_params(runner, configuration)
+
+        self.assertEqual(params.hyperparameters.hyperparameter_grid, grid)
+
+    def test_generate_params_from_model_id_reuses_saved_configuration(self):
+        stored_model = SimpleNamespace(
+            qsar_method="rf",
+            datasetName="KOC v1 modeling",
+            descriptorSetName="WebTEST-default",
+            splittingName="RND_REPRESENTATIVE",
+            embedding=["descriptor_a", "LOGP_Martin"],
+            applicabilityDomainName=(
+                f"{pc.Applicability_Domain_TEST_Embedding_Euclidean} and "
+                f"{pc.Applicability_Domain_TEST_Fragment_Counts}"
+            ),
+            hyperparameters={
+                "estimator__max_features": "log2",
+                "estimator__n_estimators": 250,
+            },
+            hyperparameter_grid={"estimator__max_features": ["sqrt", "log2"]},
+            external_dataset_name="KOC v2 external",
+        )
+        runner = RunDataset()
+
+        with patch("models.RunDataset.ModelInitializer") as initializer:
+            initializer.return_value.initModel.return_value = stored_model
+            with patch.object(runner, "post_init"):
+                params = runner.generate_params_from_model_id(123)
+        comparison_params = ModelComparison()._prepare_params(runner, params)
+
+        self.assertEqual(params.hyperparameters.dataset_name, "KOC v1 modeling")
+        self.assertEqual(params.hyperparameters.qsar_method, "rf")
+        self.assertEqual(params.hyperparameters.descriptor_set_name, "WebTEST-default")
+        self.assertEqual(params.hyperparameters.splitting_name, "RND_REPRESENTATIVE")
+        self.assertEqual(
+            params.hyperparameters.hyperparameter_grid,
+            {
+                "estimator__max_features": ["log2"],
+                "estimator__n_estimators": [250],
+            },
+        )
+        self.assertEqual(params.embedding, ["descriptor_a", "LOGP_Martin"])
+        self.assertFalse(params.hyperparameters.feature_selection)
+        self.assertFalse(params.hyperparameters.run_rfe)
+        self.assertFalse(params.hyperparameters.run_sfs)
+        self.assertTrue(params.add_LOGP_Martin)
+        self.assertTrue(params.run_AD)
+        self.assertEqual(params.dataset_name_ext, "KOC v2 external")
+        self.assertFalse(comparison_params.cross_validate)
+        self.assertFalse(comparison_params.write_to_db)
+        self.assertIsNone(comparison_params.dataset_name_ext)
+
+    def test_generate_params_from_model_id_raises_for_unknown_model(self):
+        with patch("models.RunDataset.ModelInitializer") as initializer:
+            initializer.return_value.initModel.return_value = None
+            with self.assertRaisesRegex(LookupError, "Model 123"):
+                RunDataset().generate_params_from_model_id(123)
+
     def test_query_dataframes_uses_supplied_frames_without_database(self):
         params = SimpleNamespace(
             df_training=self.training,
@@ -108,7 +176,7 @@ class RunDatasetComparisonInputTests(unittest.TestCase):
         self.assertIs(params.df_cv_dict, folds)
         self.assertEqual(params.cv.get_n_splits(), 2)
 
-    def test_crossvalidate_uses_all_supplied_folds_and_zero_based_labels(self):
+    def test_crossvalidate_uses_all_supplied_folds_and_one_based_labels(self):
         folds = {
             0: {"train": self.training.iloc[2:].copy(), "pred": self.training.iloc[:2].copy()},
             1: {"train": self.training.iloc[:2].copy(), "pred": self.training.iloc[2:].copy()},
@@ -121,14 +189,19 @@ class RunDatasetComparisonInputTests(unittest.TestCase):
                 "pred": prediction["Property"],
             })
 
+        params = SimpleNamespace(
+            df_cv_dict=folds,
+            hyperparameters=SimpleNamespace(),
+            model=SimpleNamespace(embedding=None, num_categories=None),
+            is_binary=True,
+        )
         with patch.object(ModelBuilder, "build_and_test_model2", side_effect=build_predictions) as build:
-            with patch("StatsCalculator.calculate_binary_statistics_sklearn", return_value={"metric": 1.0}):
-                predictions, stats = ModelBuilder.crossvalidate(
-                    folds, SimpleNamespace(), None, is_binary=True
-                )
+            with patch("models.RunDataset.calculate_binary_statistics_sklearn", return_value={"metric": 1.0}):
+                with patch("builtins.breakpoint"):
+                    predictions, stats = ModelBuilder.crossvalidate(params)
 
         self.assertEqual(build.call_count, 2)
-        self.assertEqual(predictions["cv_fold"].tolist(), [0, 0, 1, 1])
+        self.assertEqual(predictions["cv_fold"].tolist(), [1, 1, 2, 2])
         self.assertEqual(stats, {"metric": 1.0})
 
     def test_comparison_fold_uses_run_dataset_stages_and_isolates_embedding(self):
@@ -265,6 +338,219 @@ class RunDatasetComparisonInputTests(unittest.TestCase):
                 ["Comparison Summary", "Paired Summary", "Paired Differences", "Model Summary", "Fold Results"],
             )
             self.assertFalse(any(path.suffix == ".csv" for path in output_dir.iterdir()))
+
+    def test_get_dataset_average_std_uses_data_querier(self):
+        df_pv = pd.DataFrame({"canon_qsar_smiles": ["C"], "prop_value": [1.0]})
+        with (
+            patch(
+                "models.case_studies.ModelComparison.DataQuerier.getSession",
+                return_value=object(),
+            ),
+            patch(
+                "models.case_studies.ModelComparison.du.get_dataset_details",
+                return_value={"property_name": "KOC"},
+            ),
+            patch(
+                "models.case_studies.ModelComparison.ExpDataGetter.get_mapped_property_values",
+                return_value=(df_pv, {}),
+            ),
+            patch(
+                "models.case_studies.ModelComparison.DataQuerier.get_average_within_chemical_std",
+                return_value=0.25,
+            ) as average_std,
+        ):
+            result = ModelComparison._get_dataset_average_std("KOC v1 modeling")
+
+        self.assertEqual(result, 0.25)
+        average_std.assert_called_once_with(df_pv, property_name="KOC")
+
+    def test_summarize_results_combines_completed_reports(self):
+        results = pd.DataFrame([
+            {"model": model, "repeat": 1, "fold": fold, "random_state": 1,
+             "training_size": 8, "test_size": 2, "MAE_Test": score}
+            for fold, scores in enumerate(((1.0, 2.0), (3.0, 4.0)), start=1)
+            for model, score in zip(("RF", "GCM"), scores)
+        ])
+
+        with TemporaryDirectory() as temporary_directory:
+            comparison = ModelComparison(output_root=Path(temporary_directory))
+            dataset_dir = Path(temporary_directory) / "KOC v1 modeling" / "comparisons"
+            baseline_dir = dataset_dir / "KOC_v1_RF_vs_GCM"
+            hyperparameter_dir = dataset_dir / "KOC_v1_hyperparameters"
+            for report_dir, configuration_details in (
+                (
+                    baseline_dir,
+                    (
+                    "qsar_method='rf'; descriptor_set_name='WebTEST-default'; "
+                    "feature_selection=False; additional_hyperparameters=False",
+                    "qsar_method='gcm'; descriptor_set_name='Mordred-default'; "
+                    "feature_selection=False; additional_hyperparameters=False",
+                    ),
+                ),
+                (
+                    hyperparameter_dir,
+                    (
+                        "qsar_method='rf'; descriptor_set_name='WebTEST-default'; "
+                        "feature_selection=True; additional_hyperparameters=False",
+                        "qsar_method='rf'; descriptor_set_name='WebTEST-default'; "
+                        "feature_selection=True; additional_hyperparameters=True",
+                    ),
+                ),
+            ):
+                comparison.save_results(
+                    results,
+                    report_dir,
+                    ("RF", "GCM"),
+                    "KOC v1 modeling",
+                    configuration_details,
+                    n_repeats=1,
+                    n_splits=2,
+                )
+
+            fewer_folds_dir = dataset_dir / "KOC_v1_RF_vs_GCM_fewer_folds"
+            fewer_folds_dir.mkdir(parents=True)
+            with pd.ExcelFile(baseline_dir / "model_comparison.xlsx") as workbook:
+                report_sheets = {
+                    sheet_name: pd.read_excel(
+                        workbook,
+                        sheet_name=sheet_name,
+                        header=None if sheet_name == "Comparison Summary" else 0,
+                    )
+                    for sheet_name in workbook.sheet_names
+                }
+                additional_metric = report_sheets["Model Summary"].copy()
+                additional_metric["Metric"] = "R2_Test"
+                report_sheets["Model Summary"] = pd.concat(
+                    [report_sheets["Model Summary"], additional_metric],
+                    ignore_index=True,
+                )
+                report_sheets["Model Summary"]["Available Fold Scores"] = 1
+            with pd.ExcelWriter(
+                fewer_folds_dir / "model_comparison.xlsx", engine="xlsxwriter"
+            ) as writer:
+                for sheet_name, dataframe in report_sheets.items():
+                    dataframe.to_excel(
+                        writer,
+                        sheet_name=sheet_name,
+                        index=False,
+                        header=sheet_name != "Comparison Summary",
+                    )
+
+            incomplete_dir = dataset_dir / "unfinished"
+            incomplete_dir.mkdir(parents=True)
+            with pd.ExcelWriter(incomplete_dir / "model_comparison.xlsx", engine="xlsxwriter") as writer:
+                pd.DataFrame({"partial": [1]}).to_excel(writer, index=False)
+
+            second_dataset_dir = (
+                Path(temporary_directory)
+                / "KOC v2 modeling"
+                / "comparisons"
+                / "KOC_v2_RF_vs_GCM"
+            )
+            second_dataset_results = pd.DataFrame([
+                {"model": model, "repeat": 1, "fold": fold, "random_state": 1,
+                 "training_size": 8, "test_size": 2, "MAE_Test": score}
+                for fold, scores in enumerate(((1.0, 4.0), (1.0, 4.0)), start=1)
+                for model, score in zip(("RF", "GCM"), scores)
+            ])
+            comparison.save_results(
+                second_dataset_results,
+                second_dataset_dir,
+                ("RF", "GCM"),
+                "KOC v2 modeling",
+                (
+                    "qsar_method='rf'; descriptor_set_name='WebTEST-default'; "
+                    "feature_selection=False; additional_hyperparameters=False",
+                    "qsar_method='gcm'; descriptor_set_name='Mordred-default'; "
+                    "feature_selection=False; additional_hyperparameters=False",
+                ),
+                n_repeats=1,
+                n_splits=2,
+            )
+            with patch.object(comparison, "_get_dataset_average_std", return_value=0.25):
+                summary = comparison.summarize_results()
+
+            self.assertEqual(len(summary), 8)
+            self.assertEqual(
+                summary.columns.tolist(),
+                [
+                    "Dataset",
+                    "Average Standard Deviation of Property Value",
+                    "QSAR Method",
+                    "Descriptor Set",
+                    "Feature Selection",
+                    "Additional Hyperparameter Set",
+                    "Metric",
+                    "Available Fold Scores",
+                    "Mean Score",
+                    "Normalized Mean Score",
+                    "Standard Deviation",
+                    "Median Score",
+                    "Minimum Score",
+                    "Maximum Score",
+                ],
+            )
+            gcm_row = summary.loc[summary["QSAR Method"] == "gcm"].iloc[0]
+            self.assertEqual(gcm_row["Descriptor Set"], "Mordred-default")
+            self.assertFalse(gcm_row["Feature Selection"])
+            self.assertFalse(gcm_row["Additional Hyperparameter Set"])
+            additional_hyperparameter_rows = summary.loc[
+                summary["Additional Hyperparameter Set"]
+            ]
+            self.assertEqual(len(additional_hyperparameter_rows), 1)
+            self.assertEqual(set(summary["Dataset"]), {"KOC v1 modeling", "KOC v2 modeling"})
+            self.assertEqual(set(summary["Metric"]), {"MAE_Test", "R2_Test"})
+            baseline_row = summary.loc[
+                (summary["QSAR Method"] == "rf")
+                & (summary["Descriptor Set"] == "WebTEST-default")
+                & ~summary["Feature Selection"]
+                & ~summary["Additional Hyperparameter Set"]
+            ].iloc[0]
+            self.assertEqual(baseline_row["Available Fold Scores"], 2)
+            self.assertEqual(baseline_row["Normalized Mean Score"], 1)
+            self.assertAlmostEqual(gcm_row["Normalized Mean Score"], 1.5)
+
+            summary_path = Path(temporary_directory) / "summary.xlsx"
+            self.assertTrue(summary_path.is_file())
+            with pd.ExcelFile(summary_path) as workbook:
+                self.assertEqual(
+                    set(workbook.sheet_names),
+                    {"MAE_Test", "R2_Test", "Average Performance"},
+                )
+                for metric in ("MAE_Test", "R2_Test"):
+                    metric_summary = pd.read_excel(workbook, sheet_name=metric)
+                    self.assertNotIn("Metric", metric_summary.columns)
+                    self.assertEqual(
+                        set(metric_summary["Dataset"]),
+                        {"KOC v1 modeling"}
+                        if metric == "R2_Test"
+                        else {"KOC v1 modeling", "KOC v2 modeling"},
+                    )
+                self.assertEqual(
+                    len(pd.read_excel(workbook, sheet_name="R2_Test")),
+                    2,
+                )
+                average_performance = pd.read_excel(
+                    workbook, sheet_name="Average Performance"
+                )
+                average_mae = average_performance.loc[
+                    average_performance["Metric"] == "MAE_Test"
+                ]
+                self.assertEqual(average_mae["QSAR Method"].tolist(), ["rf", "gcm"])
+                self.assertEqual(average_mae["Datasets"].tolist(), [2, 2])
+                self.assertAlmostEqual(average_mae.iloc[0]["Average Mean Score"], 5 / 3)
+                self.assertEqual(average_mae.iloc[1]["Average Mean Score"], 3.5)
+            namespace = {
+                "main": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+            }
+            with zipfile.ZipFile(summary_path) as workbook:
+                sheet = ElementTree.fromstring(
+                    workbook.read("xl/worksheets/sheet1.xml")
+                )
+            pane = sheet.find("main:sheetViews/main:sheetView/main:pane", namespace)
+            self.assertEqual(pane.attrib["ySplit"], "1")
+            self.assertIsNotNone(sheet.find("main:autoFilter", namespace))
+            self.assertIsNotNone(sheet.find("main:cols/main:col", namespace))
 
     def test_build_configurations_populates_cache_for_later_comparison(self):
         build_calls = []
