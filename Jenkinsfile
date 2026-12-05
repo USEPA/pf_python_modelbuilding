@@ -68,14 +68,21 @@ pipeline {
 				sh "git submodule sync --recursive"
 				sh "git submodule update --init --recursive model_service_common"
 				sh "docker buildx use mybuilder"
-				sh "docker buildx build --platform linux/amd64 --tag ${DOCKER_REGISTRY}/epa/predictor_models:${IMAGE_TAG} --push ."
+				sh "docker buildx build --platform linux/amd64 --tag ${DOCKER_REGISTRY}/epa/predictor_models:${IMAGE_TAG} --metadata-file .build-metadata.json --push ."
+                script {
+                    def digest = readJSON(file: '.build-metadata.json', returnPojo: true)['containerimage.digest']
+                    if (!(digest instanceof String) || !(digest ==~ /sha256:[0-9a-f]{64}/)) {
+                        error('Docker build did not produce a valid image digest')
+                    }
+                    env.BUILT_IMAGE = "${env.DOCKER_REGISTRY}/epa/predictor_models@${digest}"
+                }
 			}
 		}
 
 		stage('Deploy') {
 			steps {
 				withKubeConfig([credentialsId: 'k8s', serverUrl: "$K8S_API"]) {
-					sh "kubectl rollout restart deployment predictor-models -n $K8S_NAMESPACE"
+					sh "kubectl set image deployment/predictor-models predictor-models=${BUILT_IMAGE} -n $K8S_NAMESPACE"
 					sh "kubectl rollout status deployment predictor-models -n $K8S_NAMESPACE --timeout=10m"
 				}
 			}
