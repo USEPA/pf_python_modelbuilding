@@ -4537,14 +4537,54 @@ def create_pfas_update_1754():
     update_excel_summaries(username, model_ids, upload_to_db, excel_arguments=excel_arguments, unique_identifier=unique_identifier)
 
 
+def create_pfas_update_bcf():
+    upload_to_db = False
+    username = "weston.murdock"
+    model_ids = [
+        2112,
+        2113,
+        2114,
+        2115,
+        2116,
+        2117,
+        2118
+    ]
+    unique_identifier = "_pfas_update"
+
+    pfas_chemical_list_tsv = os.path.join(PROJECT_ROOT, "resources", "pfas_chemical_list.txt")
+
+    excel_arguments = {
+        "subset_prediction_configs": [
+            {
+                "chemical_list_tsv": pfas_chemical_list_tsv,
+                "source_set": "training",
+                "sheet_name": "PFAS Training CV Predictions",
+            },
+            {
+                "chemical_list_tsv": pfas_chemical_list_tsv,
+                "source_set": "test",
+                "sheet_name": "PFAS Test Set Predictions",
+            },
+            {
+                "chemical_list_tsv": pfas_chemical_list_tsv,
+                "source_set": "external",
+                "sheet_name": "PFAS External Predictions",
+            }
+        ]
+    }
+
+    update_excel_summaries(username, model_ids, upload_to_db, excel_arguments=excel_arguments, unique_identifier=unique_identifier)
+
+
 def main():
     # update_excel_summaries(username="weston.murdock", model_ids=[1065, 1066, 1067, 1068, 1069, 1070], upload_to_db=False)
     # query_example()
 
     
     # update_excel_summaries(username='tmarti02', [1754], upload_to_db=False)
-    update_models_in_db()
+    # update_models_in_db()
     # create_pfas_update_1754()
+    create_pfas_update_bcf()
     
     # local_example()
     # test_model_details_pv()
