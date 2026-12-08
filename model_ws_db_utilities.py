@@ -1093,8 +1093,10 @@ class ModelInitializer:
         m.modelId = str(m.modelId)
         details = json.loads(m.detailsFile.tobytes().decode('utf-8'))  # it's stored as a file object in database for now
         m.is_binary = details['is_binary']
-        m.num_categories = details['num_categories']
         
+        if 'num_categories' in details and details['num_categories'] is not None:
+            m.num_categories = int(details['num_categories'])
+            
         m.remove_log_p_descriptors = details['remove_log_p_descriptors']
         m.embedding = details['embedding']
         m.description = details['description']
