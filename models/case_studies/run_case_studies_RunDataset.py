@@ -92,10 +92,20 @@ DESCRIPTOR_SETS = {
 	"PaDEL": "PaDEL-default"
 }
 
+# Hyperparameter sets
 RF_HYPERPARAMETERS = {
 	'estimator__max_features': ['sqrt', 'log2'],
 	'estimator__min_impurity_decrease': [10 ** x for x in range(-5, 0)],
 	'estimator__n_estimators': [10, 100, 250, 500]
+}
+
+XGB_HYPERPARAMETERS = {
+	'estimator__n_estimators': [50, 100],
+	'estimator__eta': [0.1, 0.2, 0.3],
+    'estimator__gamma': [0, 1, 10],
+	'estimator__max_depth': [3, 6, 9, 12],
+    'estimator__min_child_weight': [1, 3, 5],
+	'estimator__subsample': [0.5, 1]
 }
 
 QSAR_METHODS = [
@@ -239,35 +249,35 @@ def run_Koc():
 
 def run_BCF():
     unique_identifier = None
-    # write_to_db = True
-    write_to_db = False
+    write_to_db = True
+    # write_to_db = False
     
     dataset_name = "exp_prop_BCF_v1_modeling"
     descriptor_set_name = "WebTEST-default"
-    splitting_name = "RND_REPRESENTATIVE"  
+    splitting_name = "RND_REPRESENTATIVE"
     
     # append_to_models_folder = ""
     
     descriptor_coefficient = 0.006
     
-    append_to_models_folder = "_" + str(descriptor_coefficient)
+    # append_to_models_folder = "_" + str(descriptor_coefficient)
     # append_to_models_folder = "_v2.0"
     # append_to_models_folder = "_KOC_v2 external"
+    append_to_models_folder = "_RunDataset_test"
 
-    # ad_measure_model = [pc.Applicability_Domain_TEST_Embedding_Euclidean, pc.Applicability_Domain_TEST_Fragment_Counts]
     ad_measure_model = [pc.Applicability_Domain_TEST_Embedding_Euclidean, pc.Applicability_Domain_TEST_Fragment_Counts]
 
-    # params = runner.generate_params(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False,
-    #     ad_measure=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier,
-    #     append_to_models_folder=append_to_models_folder)
-    # runner.run(params)
+    params = runner.generate_params(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False,
+        ad_measure=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier,
+        append_to_models_folder=append_to_models_folder)
+    runner.run(params)
 
-    # for method in ['rf', 'xgb']:
+    for method in ['rf', 'xgb']:
     # for method in ['reg']:
-        # params = runner.generate_params(dataset_name=dataset_name, qsar_method=method,
-        #     feature_selection=False, ad_measure=ad_measure_model, write_to_db=write_to_db,
-        #     unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)
-        # runner.run(params)
+        params = runner.generate_params(dataset_name=dataset_name, qsar_method=method,
+            feature_selection=False, ad_measure=ad_measure_model, write_to_db=write_to_db,
+            unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)
+        runner.run(params)
     
         # params = runner.generate_params(dataset_name=dataset_name, qsar_method=method,
         #     feature_selection=True, descriptor_set_name=descriptor_set_name,
@@ -278,14 +288,14 @@ def run_BCF():
         # runner.run(params)
         
     # #
-    #     params = runner.generate_params(dataset_name=dataset_name, qsar_method=method,
-    #         feature_selection=True, ad_measure=ad_measure_model, write_to_db=write_to_db,
-    #         unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)
-    #     runner.run(params)
+        params = runner.generate_params(dataset_name=dataset_name, qsar_method=method,
+            feature_selection=True, ad_measure=ad_measure_model, write_to_db=write_to_db,
+            unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)
+        runner.run(params)
     #
     #
-    # for method in ['reg', 'knn']:
-    for method in ['knn']: 
+    for method in ['reg', 'knn']:
+    # for method in ['knn']:
         params = Parameters.set_hyper_parameters(qsar_method=method, feature_selection=True, descriptor_set_name=descriptor_set_name,
                           splitting_name=splitting_name, dataset_name=dataset_name, ad_measure=ad_measure_model)
         # params.max_features = 12
@@ -296,8 +306,8 @@ def run_BCF():
         runner.run(run_params)
 
     Results.summarize_model_stats(dataset_name, append_to_models_folder=append_to_models_folder, continuous_stat_name='RMSE')
-    # Results.summarize_model_stats(dataset_name, append_to_models_folder=append_to_models_folder, continuous_stat_name='MAE')
-    # Results.summarize_model_stats(dataset_name, append_to_models_folder=append_to_models_folder, continuous_stat_name='PearsonRSQ')
+    Results.summarize_model_stats(dataset_name, append_to_models_folder=append_to_models_folder, continuous_stat_name='MAE')
+    Results.summarize_model_stats(dataset_name, append_to_models_folder=append_to_models_folder, continuous_stat_name='PearsonRSQ')
 
 
 def run_Koc_knn_ga():
@@ -759,6 +769,8 @@ def run_biodeg_301F_v4():
                     
                     runner.run(params)
 
+    Results.summarize_model_stats(dataset_name, append_to_models_folder=append_to_models_folder)
+
 
 def run_biodeg_301F():
     
@@ -1120,7 +1132,7 @@ def main():
     # Run Functions?
     # run_example()
     # run_Koc()
-    # run_BCF()
+    run_BCF()
     # run_Koc_knn_ga()
     # run_fish_tox()
     # run_fish_tox_2()
@@ -1128,7 +1140,7 @@ def main():
     # run_RIFM_model_on_ECHA_test_set()
     # run_continuous_model_on_test_set()
     # run_percentage_biodegradation()
-    run_biodeg_301F_v4()
+    # run_biodeg_301F_v4()
     # run_biodeg_301F() # need external set data file
     # run_pchem()
     # run_biodeg_nite()
