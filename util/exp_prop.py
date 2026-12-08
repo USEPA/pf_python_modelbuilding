@@ -100,14 +100,16 @@ def build_summary_table(data, prop_units):
                                 )
 
 
-def build_selected_records_script(dataset_name=None):
+def build_selected_records_script(dataset_name=None, highlight_flagged_rows=True):
     dataset_name_js = json.dumps(dataset_name or "")
+    highlight_flagged_rows_js = json.dumps(bool(highlight_flagged_rows))
 
     return raw(f"""
         document.addEventListener("DOMContentLoaded", function () {{
             const panel = document.getElementById("detailPanel");
             const cells = document.querySelectorAll("#propertyTable td.clickable");
             const datasetName = {dataset_name_js};
+            const highlightFlaggedRows = {highlight_flagged_rows_js};
 
             function escapeHtml(str) {{
                 return String(str)
@@ -179,7 +181,7 @@ def build_selected_records_script(dataset_name=None):
                 records.forEach(record => {{
                     const flagged = !!record.flagged;
                     const isBinary = (propUnit || "").toLowerCase().includes("binary");
-                    const rowClass = (flagged && !isBinary) ? "flagged-row" : "";
+                    const rowClass = (highlightFlaggedRows && flagged && !isBinary) ? "flagged-row" : "";
 
                     html += `<tr class="${{rowClass}}">`;
 
@@ -277,7 +279,6 @@ def build_selected_records_script(dataset_name=None):
             }}
         }});
     """)
-
 
 def build_html_style():
     return raw("""
@@ -571,6 +572,14 @@ def fetch_parameters_by_property_value_id(session, prop_value_ids):
 
 
 def fetch_property_values(session, dtxcids, dataset_name=None):
+    """
+    Gets the property values where the pipe delimited dp.qsar_dtxcid matches the given dtxcids
+    If desired, can later filter to the ones where the dpc.dtxcid match as well (because if salts arent omitted it's possible the dpc records are for the salt and not the parent)
+    
+    """
+
+# Following qsar gets the records where the : 
+
     base_sql = """
         select
             dp.qsar_exp_prop_property_values_id,
@@ -625,17 +634,19 @@ def fetch_property_values(session, dtxcids, dataset_name=None):
     where_clauses = ["keep = true"]
     params = {"dtxcids": dtxcids}
 
-    if dataset_name:
+    if dataset_name: #if dataset provided just use data from that dataset
         where_clauses.append('d."name" = :dataset_name')
         params["dataset_name"] = dataset_name
-    else:
+    else: #otherwise figure out the datasets to use based on the datasets_in_dashboard table look up
         base_sql += """
         join qsar_datasets.datasets_in_dashboard did
             on did.fk_property_id = d.fk_property_id
         """
         where_clauses.append("d.id = did.fk_datasets_id")
 
-    sql = base_sql + "\nwhere " + "\n  and ".join(where_clauses)
+    # sql = base_sql + "\nwhere " + "\n  and ".join(where_clauses)
+    sql = base_sql + "\nwhere " + "\n  and ".join(where_clauses) + "\norder by dpc.property_value"
+
     
     # print(sql)
     
@@ -810,7 +821,7 @@ def write_results_to_html(data, write_to_file=True, dataset_name=None,
 
             h3("Selected Records")
             div(id="detailPanel", _text="Click a value above to see its records.")
-            script(build_selected_records_script(dataset_name))
+            script(build_selected_records_script(dataset_name, False))
 
     if write_to_file:
         with open(file_path, "w", encoding="utf-8") as f:
