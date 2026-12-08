@@ -10,7 +10,11 @@ from unittest.mock import patch
 import pandas as pd
 
 from models.RunDataset import ModelBuilder, RunDataset, RunParams
-from models.case_studies.ModelComparison import ModelComparison, test_model_comparison as run_test_model_comparison
+from models.case_studies.ModelComparison import (
+    ModelComparison,
+    physchem_feature_set_comparisons,
+    test_model_comparison as run_test_model_comparison,
+)
 from util import predict_constants as pc
 
 
@@ -513,6 +517,7 @@ class RunDatasetComparisonInputTests(unittest.TestCase):
             summary_path = Path(temporary_directory) / "summary.xlsx"
             self.assertTrue(summary_path.is_file())
             with pd.ExcelFile(summary_path) as workbook:
+                self.assertEqual(workbook.sheet_names[0], "Average Performance")
                 self.assertEqual(
                     set(workbook.sheet_names),
                     {"MAE_Test", "R2_Test", "Average Performance"},
@@ -533,13 +538,40 @@ class RunDatasetComparisonInputTests(unittest.TestCase):
                 average_performance = pd.read_excel(
                     workbook, sheet_name="Average Performance"
                 )
-                average_mae = average_performance.loc[
-                    average_performance["Metric"] == "MAE_Test"
-                ]
-                self.assertEqual(average_mae["QSAR Method"].tolist(), ["rf", "gcm"])
-                self.assertEqual(average_mae["Datasets"].tolist(), [2, 2])
-                self.assertAlmostEqual(average_mae.iloc[0]["Average Mean Score"], 5 / 3)
-                self.assertEqual(average_mae.iloc[1]["Average Mean Score"], 3.5)
+                self.assertEqual(
+                    average_performance.columns.tolist(),
+                    [
+                        "QSAR Method",
+                        "Descriptor Set",
+                        "Feature Selection",
+                        "Additional Hyperparameter Set",
+                        "Average Ranking",
+                        "Best Dataset Count",
+                        "Average MAE_Test",
+                        "Median MAE_Test",
+                    ],
+                )
+                self.assertTrue(
+                    average_performance["Average Ranking"].is_monotonic_decreasing
+                )
+                same_ranking = average_performance["Average Ranking"].eq(
+                    average_performance["Average Ranking"].shift()
+                )
+                self.assertTrue(
+                    average_performance.loc[
+                        same_ranking, "Best Dataset Count"
+                    ].is_monotonic_decreasing
+                )
+                baseline_comparison = average_performance.loc[
+                    (average_performance["QSAR Method"] == "rf")
+                    & (average_performance["Descriptor Set"] == "WebTEST-default")
+                    & ~average_performance["Feature Selection"]
+                    & ~average_performance["Additional Hyperparameter Set"]
+                ].iloc[0]
+                self.assertAlmostEqual(baseline_comparison["Average Ranking"], 2.75)
+                self.assertEqual(baseline_comparison["Best Dataset Count"], 2)
+                self.assertAlmostEqual(baseline_comparison["Average MAE_Test"], 1.5)
+                self.assertAlmostEqual(baseline_comparison["Median MAE_Test"], 1.5)
             namespace = {
                 "main": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
             }
@@ -551,6 +583,47 @@ class RunDatasetComparisonInputTests(unittest.TestCase):
             self.assertEqual(pane.attrib["ySplit"], "1")
             self.assertIsNotNone(sheet.find("main:autoFilter", namespace))
             self.assertIsNotNone(sheet.find("main:cols/main:col", namespace))
+
+            filtered_summary = comparison.summarize_results(
+                filters={
+                    "Dataset": ["KOC v2 modeling"],
+                    "QSAR Method": "rf",
+                    "Feature Selection": False,
+                }
+            )
+            self.assertFalse(filtered_summary.empty)
+            self.assertEqual(set(filtered_summary["Dataset"]), {"KOC v2 modeling"})
+            self.assertEqual(set(filtered_summary["QSAR Method"]), {"rf"})
+            self.assertEqual(set(filtered_summary["Feature Selection"]), {False})
+            with self.assertRaises(ValueError):
+                comparison.summarize_results(filters={"not a summary column": "value"})
+            with patch.object(comparison, "_get_dataset_average_std", return_value=0.25):
+                custom_statistic_summary = comparison.summarize_results(
+                    summary_statistic="R2_Test"
+                )
+            self.assertTrue(custom_statistic_summary["Metric"].eq("R2_Test").any())
+            with pd.ExcelFile(summary_path) as workbook:
+                custom_comparison = pd.read_excel(
+                    workbook, sheet_name="Average Performance"
+                )
+            self.assertIn("Average R2_Test", custom_comparison.columns)
+            self.assertIn("Median R2_Test", custom_comparison.columns)
+            self.assertTrue(
+                custom_comparison["Average Ranking"].is_monotonic_decreasing
+            )
+            self.assertEqual(
+                custom_comparison["Best Dataset Count"].max(),
+                1,
+            )
+            self.assertEqual(
+                set(
+                    custom_comparison.loc[
+                        custom_comparison["Best Dataset Count"] == 1,
+                        "QSAR Method",
+                    ]
+                ),
+                {"gcm"},
+            )
 
     def test_build_configurations_populates_cache_for_later_comparison(self):
         build_calls = []
@@ -629,6 +702,11 @@ class RunDatasetComparisonInputTests(unittest.TestCase):
                     self.assertEqual(set(built_results["model"]), {"rf", "gcm"})
                     self.assertEqual(set(built_results["training_size"]), {2})
                     self.assertNotIn("e", built_ids)
+                    cached_results = comparison.build_configurations(
+                        [configuration_a, configuration_b], n_repeats=1, n_splits=2
+                    )
+                    self.assertEqual(len(cached_results), 4)
+                    self.assertEqual(len(build_calls), 4)
                     comparison.compare(configuration_a, configuration_b, n_repeats=1, n_splits=2)
                     self.assertEqual(len(build_calls), 4)
                     comparison.compare(
@@ -655,6 +733,94 @@ class RunDatasetComparisonInputTests(unittest.TestCase):
             self.assertEqual(cached_run["n_splits"], 2)
             self.assertEqual(set(cached_run["folds"]), {"1", "2"})
             self.assertIn("score", cached_run["folds"]["1"]["statistics"])
+
+    def test_store_cached_fold_retries_temporary_permission_errors(self):
+        cache = {"schema_version": 1, "configurations": {}}
+        replace_attempts: list[None] = []
+        original_replace = Path.replace
+
+        def replace_with_transient_lock(source: Path, target: Path) -> Path:
+            replace_attempts.append(None)
+            if len(replace_attempts) < 3:
+                raise PermissionError(5, "Access is denied")
+            return original_replace(source, target)
+
+        with TemporaryDirectory() as temporary_directory:
+            cache_path = Path(temporary_directory) / "model_comparison_runs.json"
+            with patch(
+                "models.case_studies.ModelComparison.Path.replace",
+                side_effect=replace_with_transient_lock,
+                autospec=True,
+            ):
+                with patch("models.case_studies.ModelComparison.time.sleep") as sleep:
+                    ModelComparison._store_cached_fold(
+                        cache,
+                        cache_path,
+                        "configuration",
+                        {},
+                        42,
+                        1,
+                        2,
+                        "fingerprint",
+                        3,
+                        1,
+                        {"score": 1.0},
+                    )
+
+            self.assertEqual(len(replace_attempts), 3)
+            self.assertEqual(sleep.call_count, 2)
+            with cache_path.open(encoding="utf-8") as cache_file:
+                stored_cache = json.load(cache_file)
+            self.assertEqual(
+                stored_cache["configurations"]["configuration"]["runs"]["42"]["folds"]["1"]["statistics"]["score"],
+                1.0,
+            )
+            self.assertEqual(list(Path(temporary_directory).glob("*.tmp")), [])
+
+    def test_store_cached_fold_preserves_other_run_variants(self):
+        cache = {"schema_version": 1, "configurations": {}}
+        run_variants = [
+            (2, "fingerprint_a", 1.0),
+            (3, "fingerprint_a", 2.0),
+            (2, "fingerprint_b", 3.0),
+        ]
+
+        with TemporaryDirectory() as temporary_directory:
+            cache_path = Path(temporary_directory) / "model_comparison_runs.json"
+            for n_splits, fingerprint, score in run_variants:
+                ModelComparison._store_cached_fold(
+                    cache,
+                    cache_path,
+                    "configuration",
+                    {},
+                    42,
+                    1,
+                    n_splits,
+                    fingerprint,
+                    3,
+                    1,
+                    {"score": score},
+                )
+            with cache_path.open(encoding="utf-8") as cache_file:
+                stored_cache = json.load(cache_file)
+
+        for n_splits, fingerprint, expected_score in run_variants:
+            cached_statistics = ModelComparison._get_cached_fold(
+                stored_cache,
+                "configuration",
+                42,
+                1,
+                n_splits,
+                fingerprint,
+                3,
+                1,
+            )
+            self.assertEqual(cached_statistics, {"score": expected_score})
+
+        self.assertEqual(
+            set(stored_cache["configurations"]["configuration"]["runs"]),
+            {"42", "42:3:fingerprint_a", "42:2:fingerprint_b"},
+        )
 
     def test_compare_different_descriptor_sets_uses_shared_ids_and_cached_folds(self):
         descriptor_data = {
@@ -767,6 +933,51 @@ class RunDatasetComparisonInputTests(unittest.TestCase):
             self.assertEqual(cached_run["n_splits"], 2)
             self.assertEqual(set(cached_run["folds"]), {"1", "2"})
             self.assertIn(cached_run["training_fingerprint"], expected_fingerprints)
+
+    def test_physchem_feature_comparisons_use_one_shared_descriptor_cohort(self):
+        observed_pairs = []
+
+        class FakeRunner:
+            def generate_params(self, **configuration):
+                return RunParams(
+                    hyperparameters=SimpleNamespace(
+                        dataset_name=configuration["dataset_name"],
+                        qsar_method=configuration["qsar_method"],
+                        descriptor_set_name=configuration["descriptor_set_name"],
+                        splitting_name="split",
+                    )
+                )
+
+            def query_dataframes(self, params):
+                available_ids = {
+                    "WebTEST-default": ["a", "b", "c", "d"],
+                    "Mordred-default": ["b", "c", "d", "e"],
+                    "ToxPrints-default": ["b", "c", "f"],
+                    "RDKit-default": ["a", "b", "c"],
+                    "PaDEL-default": ["b", "c", "g"],
+                }
+                ids = available_ids[params.hyperparameters.descriptor_set_name]
+                params.df_training = pd.DataFrame({
+                    "ID": ids,
+                    "Property": [float(ord(identifier)) for identifier in ids],
+                    params.hyperparameters.descriptor_set_name: [0.1] * len(ids),
+                })
+                params.df_prediction = params.df_training.copy()
+
+        def capture_comparison(configuration_a, configuration_b, **kwargs):
+            ids_a = configuration_a.df_training["ID"].tolist()
+            ids_b = configuration_b.df_training["ID"].tolist()
+            observed_pairs.append((ids_a, ids_b))
+            return pd.DataFrame()
+
+        with patch("models.case_studies.ModelComparison.RunDataset", FakeRunner):
+            with patch.object(ModelComparison, "compare", side_effect=capture_comparison):
+                physchem_feature_set_comparisons()
+
+        self.assertEqual(len(observed_pairs), 6 * 10)
+        for ids_a, ids_b in observed_pairs:
+            self.assertEqual(ids_a, ["b", "c"])
+            self.assertEqual(ids_b, ["b", "c"])
 
     def test_test_model_comparison_uses_requested_configs_and_output_root(self):
         with patch.object(ModelComparison, "compare", autospec=True, return_value=pd.DataFrame()) as compare:

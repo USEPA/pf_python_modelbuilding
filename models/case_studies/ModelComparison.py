@@ -4,11 +4,13 @@ import ast
 import hashlib
 import json
 import re
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Union
+from tempfile import NamedTemporaryFile
+from typing import Dict, Optional, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -67,11 +69,27 @@ DESCRIPTOR_SETS = {
 	"PaDEL": "PaDEL-default"
 }
 
+# Hyperparameter sets
 RF_HYPERPARAMETERS = {
 	'estimator__max_features': ['sqrt', 'log2'],
 	'estimator__min_impurity_decrease': [10 ** x for x in range(-5, 0)],
 	'estimator__n_estimators': [10, 100, 250, 500]
 }
+
+XGB_HYPERPARAMETERS = {
+	'estimator__n_estimators': [50, 100],
+	'estimator__eta': [0.1, 0.2, 0.3],
+    'estimator__gamma': [0, 1, 10],
+	'estimator__max_depth': [3, 6, 9, 12],
+    'estimator__min_child_weight': [1, 3, 5],
+	'estimator__subsample': [0.5, 1]
+}
+
+# Dataset Names
+KOC_DATASET = "KOC v2 modeling"
+BCF_DATASET = "exp_prop_BCF_v1_modeling"
+RBIODEG_DATASET = "exp_prop_RBIODEG_301F v4 modeling"
+FISHTOX_DATASET = "ECOTOX_2024_12_12_96HR_Fish_LC50_v3a modeling"
 
 
 class ModelComparison:
@@ -119,12 +137,13 @@ class ModelComparison:
 		params_b = self._prepare_params(runner, configuration_b, params_a)
 		self._validate_configurations(params_a, params_b)
 		logging.info(
-			"Starting comparison for %s: %s vs %s (%d repeats, %d folds)",
+			"Starting comparison for %s: %s vs %s (%d repeats, %d folds), (%s)",
 			params_a.hyperparameters.dataset_name,
 			params_a.hyperparameters.qsar_method,
 			params_b.hyperparameters.qsar_method,
 			n_repeats,
 			n_splits,
+			comparison_name or "Unnamed Comparison",
 		)
 
 		logging.info("Loading comparison training data")
@@ -192,13 +211,14 @@ class ModelComparison:
 				fold_training = fold_training_data[0]
 				fold_prediction = fold_prediction_data[0]
 				logging.info(
-					"Evaluating repeat %d/%d, fold %d/%d (%d train, %d test rows)",
+					"Evaluating repeat %d/%d, fold %d/%d (%d train, %d test rows)\n\t(%s)",
 					repeat + 1,
 					n_repeats,
 					fold,
 					n_splits,
 					len(fold_training),
 					len(fold_prediction),
+					comparison_name,
 				)
 				for (
 					label,
@@ -451,12 +471,30 @@ class ModelComparison:
 							len(fold_prediction),
 							cached_statistics,
 						)
-						results.append(row)
+					results.append(row)
 
 		return self.process_results(pd.DataFrame(results))
 
-	def summarize_results(self) -> pd.DataFrame:
-		"""Combine comparison reports into metric and average-performance sheets."""
+	def summarize_results(
+		self,
+		filters: Optional[
+			Dict[str, Union[str, bool, Sequence[Union[str, bool]]]]
+		] = None,
+		baseline: Optional[
+			Dict[str, Union[str, bool]]
+		] = None,
+		summary_filename: Optional[Union[str, Path]] = None,
+		summary_statistic: str = "MAE_Test",
+	) -> pd.DataFrame:
+		"""Combine comparison reports into metric and configuration-comparison sheets.
+
+		Filters are combined with AND; each value may be a scalar or a sequence
+		of accepted values for that summary column. The comparison sheet aggregates
+		the selected statistic's mean scores across datasets.
+		"""
+		if not isinstance(summary_statistic, str) or not summary_statistic:
+			raise ValueError("summary_statistic must be a non-empty string")
+
 		root = self._model_comparisons_root()
 		summary_columns = [
 			"Dataset",
@@ -474,6 +512,59 @@ class ModelComparison:
 			"Minimum Score",
 			"Maximum Score",
 		]
+		normalized_filters: Dict[str, Sequence[Union[str, bool]]] = {}
+		if filters is not None:
+			unknown_columns = set(filters).difference(summary_columns)
+			if unknown_columns:
+				raise ValueError(
+					f"Filters must use summary columns; unknown columns: "
+					f"{sorted(unknown_columns)}"
+				)
+			for column, filter_values in filters.items():
+				if isinstance(filter_values, (str, bool)):
+					values = (filter_values,)
+				elif isinstance(filter_values, Sequence):
+					values = tuple(filter_values)
+				else:
+					raise TypeError(
+						f"Filter for {column!r} must be a string, Boolean, or sequence "
+						"of strings and Booleans"
+					)
+				if not all(isinstance(value, (str, bool)) for value in values):
+					raise TypeError(
+						f"Filter for {column!r} must contain only strings and Booleans"
+					)
+				normalized_filters[column] = values
+
+		baseline_columns: set[str] = {
+			"QSAR Method",
+			"Descriptor Set",
+			"Feature Selection",
+			"Additional Hyperparameter Set",
+		}
+		normalized_baseline: Dict[str, Union[str, bool]] = {}
+		if baseline is not None:
+			unknown_columns = set(baseline).difference(baseline_columns)
+			if unknown_columns:
+				raise ValueError(
+					f"Baseline must use baseline columns; unknown columns: "
+					f"{sorted(unknown_columns)}"
+				)
+			
+			normalized_baseline["QSAR Method"] = baseline.get("QSAR Method", "rf")
+			normalized_baseline["Descriptor Set"] = baseline.get("Descriptor Set", "WebTEST-default")
+			normalized_baseline["Feature Selection"] = baseline.get("Feature Selection", False)
+			normalized_baseline["Additional Hyperparameter Set"] = baseline.get("Additional Hyperparameter Set", False)
+
+			if not isinstance(normalized_baseline["QSAR Method"], str):
+				raise TypeError("Baseline QSAR Method must be a string")
+			if not isinstance(normalized_baseline["Descriptor Set"], str):
+				raise TypeError("Baseline Descriptor Set must be a string")
+			if not isinstance(normalized_baseline["Feature Selection"], bool):
+				raise TypeError("Baseline Feature Selection must be a Boolean")
+			if not isinstance(normalized_baseline["Additional Hyperparameter Set"], bool):
+				raise TypeError("Baseline Additional Hyperparameter Set must be a Boolean")
+
 		summary_rows: list[dict[str, object]] = []
 		dataset_average_std: dict[str, float] = {}
 
@@ -550,6 +641,14 @@ class ModelComparison:
 					summary_rows.append(row)
 
 		summary = pd.DataFrame(summary_rows, columns=summary_columns)
+		available_statistics = set(summary["Metric"].dropna())
+		if available_statistics and summary_statistic not in available_statistics:
+			raise ValueError(
+				f"summary_statistic {summary_statistic!r} is not available; "
+				f"available statistics: {sorted(available_statistics)}"
+			)
+		for column, values in normalized_filters.items():
+			summary = summary.loc[summary[column].isin(values)]
 		unique_columns = [
 			"Dataset",
 			"QSAR Method",
@@ -571,10 +670,10 @@ class ModelComparison:
 		)
 
 		baseline_mask = (
-			summary["QSAR Method"].eq("rf")
-			& summary["Descriptor Set"].eq("WebTEST-default")
-			& summary["Feature Selection"].eq(False)
-			& summary["Additional Hyperparameter Set"].eq(False)
+			summary["QSAR Method"].eq(normalized_baseline.get("QSAR Method", "rf"))
+			& summary["Descriptor Set"].eq(normalized_baseline.get("Descriptor Set", "WebTEST-default"))
+			& summary["Feature Selection"].eq(normalized_baseline.get("Feature Selection", False))
+			& summary["Additional Hyperparameter Set"].eq(normalized_baseline.get("Additional Hyperparameter Set", False))
 		)
 		baseline_scores = {
 			(dataset, metric): score
@@ -605,9 +704,12 @@ class ModelComparison:
 		summary["Normalized Mean Score"] = normalized_scores
 		for dataset, metric in sorted(missing_baselines):
 			logging.warning(
-				"No RF/WebTEST-default baseline score is available for dataset %s and metric %s",
+				"No %s/%s baseline score is available for dataset %s and metric %s with filters %s; cannot normalize scores",
+				normalized_baseline.get("QSAR Method", "rf"),
+				normalized_baseline.get("Descriptor Set", "WebTEST-default"),
 				dataset,
 				metric,
+				tuple(normalized_baseline.items()),
 			)
 		for dataset, metric in sorted(zero_baselines):
 			logging.warning(
@@ -616,70 +718,91 @@ class ModelComparison:
 				metric,
 			)
 
-		average_stat_columns = [
-			"Average Standard Deviation of Property Value",
-			"Available Fold Scores",
-			"Mean Score",
-			"Normalized Mean Score",
-			"Standard Deviation",
-			"Median Score",
-			"Minimum Score",
-			"Maximum Score",
+		configuration_columns = [
+			"QSAR Method",
+			"Descriptor Set",
+			"Feature Selection",
+			"Additional Hyperparameter Set",
 		]
-		average_by_dataset = (
-			summary.groupby(
-				["Dataset", "QSAR Method", "Metric"], as_index=False, sort=False, dropna=False
-			)[average_stat_columns]
+		comparison_columns = [
+			*configuration_columns,
+			"Average Ranking",
+			"Best Dataset Count",
+			f"Average {summary_statistic}",
+			f"Median {summary_statistic}",
+		]
+		selected_scores = summary.loc[
+			summary["Metric"].eq(summary_statistic),
+			["Dataset", *configuration_columns, "Mean Score"],
+		]
+		dataset_scores = (
+			selected_scores.groupby(
+				["Dataset", *configuration_columns],
+				as_index=False,
+				sort=False,
+				dropna=False,
+			)["Mean Score"]
 			.mean()
 		)
-		average_column_names = {
-			column: (
-				column
-				if column == "Average Standard Deviation of Property Value"
-				else f"Average {column}"
+		lower_is_better = any(
+			name in summary_statistic.upper()
+			for name in ("MAE", "MSE", "RMSE", "ERROR", "LOSS")
+		)
+		dataset_configuration_counts = dataset_scores.groupby("Dataset")[
+			"Mean Score"
+		].transform("count")
+		dataset_ranks = dataset_scores.groupby("Dataset")["Mean Score"].rank(
+			method="average", ascending=lower_is_better
+		)
+		dataset_scores["Ranking"] = dataset_ranks
+		best_scores = dataset_scores.groupby("Dataset", sort=False)[
+			"Mean Score"
+		].transform("min" if lower_is_better else "max")
+		dataset_scores["Best Dataset Count"] = dataset_scores["Mean Score"].eq(
+			best_scores
+		)
+		comparison_summary = (
+			dataset_scores.groupby(
+				configuration_columns, as_index=False, sort=False, dropna=False
 			)
-			for column in average_stat_columns
-		}
-		average_performance = (
-			average_by_dataset.groupby(
-				["QSAR Method", "Metric"], as_index=False, sort=False, dropna=False
-			).agg(
-				Datasets=("Dataset", "nunique"),
+			.agg(
+				**{"Average Ranking": ("Ranking", "mean")},
 				**{
-					average_column_names[column]: (column, "mean")
-					for column in average_stat_columns
-				},
+					f"Average {summary_statistic}": ("Mean Score", "mean"),
+					f"Median {summary_statistic}": ("Mean Score", "median"),
+				}
+			)
+			.merge(
+				dataset_scores.loc[dataset_scores["Best Dataset Count"]]
+				.groupby(configuration_columns, as_index=False, sort=False, dropna=False)
+				.agg(**{"Best Dataset Count": ("Dataset", "nunique")}),
+				on=configuration_columns,
+				how="left",
 			)
 		)
-		mae_scores = (
-			average_performance.loc[
-				average_performance["Metric"].astype(str).str.contains("MAE", case=False),
-				["QSAR Method", "Average Mean Score"],
-			]
-			.groupby("QSAR Method", sort=False)["Average Mean Score"]
-			.mean()
-			.sort_values(kind="stable", na_position="last")
+		comparison_summary["Best Dataset Count"] = (
+			comparison_summary["Best Dataset Count"].fillna(0).astype(int)
 		)
-		method_order = {
-			method: order for order, method in enumerate(mae_scores.index)
-		}
-		average_performance["_Method Order"] = average_performance["QSAR Method"].map(
-			method_order
+		comparison_summary = comparison_summary.loc[:, comparison_columns]
+		comparison_summary.sort_values(
+			[
+				"Average Ranking",
+				"Best Dataset Count",
+				f"Average {summary_statistic}",
+			],
+			ascending=[True, False, lower_is_better],
+			kind="stable",
+			inplace=True,
 		)
-		average_performance.sort_values(
-			["_Method Order", "Metric"], kind="stable", inplace=True
-		)
-		average_performance.drop(columns="_Method Order", inplace=True)
 
 		root.mkdir(parents=True, exist_ok=True)
-		output_path = root / "summary.xlsx"
-		summary_sheets = [
+		output_path = root / f"{summary_filename or 'summary'}.xlsx"
+		summary_sheets = [("Average Performance", comparison_summary)] + [
 			(str(metric), metric_summary.drop(columns=["Metric"]))
 			for metric, metric_summary in summary.groupby("Metric", sort=False, dropna=False)
 		]
 		if not summary_sheets:
 			summary_sheets = [("Summary", summary.drop(columns=["Metric"]))]
-		summary_sheets.append(("Average Performance", average_performance))
 		with pd.ExcelWriter(output_path, engine="xlsxwriter") as writer:
 			header_format = writer.book.add_format({
 				"bold": True,
@@ -1340,21 +1463,32 @@ class ModelComparison:
 		runs = configuration.get("runs")
 		if not isinstance(runs, dict):
 			return None
-		run = runs.get(str(seed))
-		if not isinstance(run, dict) or run.get("n_splits") != n_splits:
-			return None
-		if run.get("training_fingerprint") != training_fingerprint:
-			return None
-		folds = run.get("folds")
-		if not isinstance(folds, dict):
-			return None
-		fold_result = folds.get(str(fold))
-		if not isinstance(fold_result, dict):
-			return None
-		if fold_result.get("training_size") != training_size or fold_result.get("test_size") != test_size:
-			return None
-		statistics = fold_result.get("statistics")
-		return statistics if isinstance(statistics, dict) else None
+		run_keys = (
+			f"{seed}:{n_splits}:{training_fingerprint}",
+			str(seed),
+		)
+		for run_key in run_keys:
+			run = runs.get(run_key)
+			if (
+				not isinstance(run, dict)
+				or run.get("n_splits") != n_splits
+				or run.get("training_fingerprint") != training_fingerprint
+			):
+				continue
+			folds = run.get("folds")
+			if not isinstance(folds, dict):
+				continue
+			fold_result = folds.get(str(fold))
+			if (
+				not isinstance(fold_result, dict)
+				or fold_result.get("training_size") != training_size
+				or fold_result.get("test_size") != test_size
+			):
+				continue
+			statistics = fold_result.get("statistics")
+			if isinstance(statistics, dict):
+				return statistics
+		return None
 
 	@staticmethod
 	def _store_cached_fold(
@@ -1385,7 +1519,17 @@ class ModelComparison:
 		if not isinstance(runs, dict):
 			runs = {}
 			configuration["runs"] = runs
-		run = runs.setdefault(str(seed), {
+		run_key = str(seed)
+		existing_run = runs.get(run_key)
+		if (
+			isinstance(existing_run, dict)
+			and (
+				existing_run.get("n_splits") != n_splits
+				or existing_run.get("training_fingerprint") != training_fingerprint
+			)
+		):
+			run_key = f"{seed}:{n_splits}:{training_fingerprint}"
+		run = runs.setdefault(run_key, {
 			"n_splits": n_splits,
 			"training_fingerprint": training_fingerprint,
 			"folds": {},
@@ -1407,830 +1551,1328 @@ class ModelComparison:
 			"statistics": to_json_safe(statistics),
 		}
 		cache_path.parent.mkdir(parents=True, exist_ok=True)
-		temporary_path = cache_path.with_suffix(cache_path.suffix + ".tmp")
-		with temporary_path.open("w", encoding="utf-8") as cache_file:
-			json.dump(cache, cache_file, indent=2, allow_nan=False)
-		temporary_path.replace(cache_path)
+		temporary_path: Optional[Path] = None
+		try:
+			with NamedTemporaryFile(
+				mode="w",
+				encoding="utf-8",
+				dir=cache_path.parent,
+				prefix=f"{cache_path.name}.",
+				suffix=".tmp",
+				delete=False,
+			) as cache_file:
+				temporary_path = Path(cache_file.name)
+				json.dump(cache, cache_file, indent=2, allow_nan=False)
+
+			for attempt in range(6):
+				try:
+					temporary_path.replace(cache_path)
+					break
+				except PermissionError:
+					if attempt == 5:
+						raise
+					time.sleep(0.1 * (2 ** attempt))
+		finally:
+			if temporary_path is not None:
+				try:
+					temporary_path.unlink(missing_ok=True)
+				except OSError as error:
+					logging.warning(
+						"Unable to remove temporary model comparison cache %s: %s",
+						temporary_path,
+						error,
+					)
 
 # --------------------------------------------------------------------------------------------------------
 
-def test_model_comparison() -> pd.DataFrame:
-	"""Compare random forest and group contribution models on the KOC v1 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "KOC v1 modeling",
-		"feature_selection": False,
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_gcm = shared_configuration | {"qsar_method": "gcm"}
-	
-	comparison = ModelComparison()
-	
-	return comparison.compare(
-		configuration_rf,
-		configuration_gcm,
-		n_repeats=1,
-		comparison_name="KOC_v1_RF_vs_GCM_test",
-	)
+class KocComparisons:
+	"""Run model comparisons on the KOC dataset."""
 
-
-def koc_rf_vs_gcm() -> pd.DataFrame:
-	"""Compare random forest and group contribution models on the KOC v1 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "KOC v1 modeling",
-		"feature_selection": False,
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_gcm = shared_configuration | {"qsar_method": "gcm"}
-	
-	comparison = ModelComparison()
-	
-	return comparison.compare(
-		configuration_rf,
-		configuration_gcm,
-		n_repeats=10,
-		comparison_name="KOC_v1_RF_vs_GCM",
-	)
-
-
-def koc_rf_vs_xgboost() -> pd.DataFrame:
-	"""Compare random forest and XGBoost models on the KOC v1 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "KOC v1 modeling",
-		"feature_selection": False,
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_xgb = shared_configuration | {"qsar_method": "xgb"}
-	
-	comparison = ModelComparison()
-	
-	return comparison.compare(
-		configuration_rf,
-		configuration_xgb,
-		n_repeats=10,
-		comparison_name="KOC_v1_RF_vs_XGB",
-	)
-
-
-def koc_rf_vs_knn() -> pd.DataFrame:
-	"""Compare random forest and KNN models on the KOC v1 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "KOC v1 modeling",
-		"feature_selection": False,
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_knn = shared_configuration | {"qsar_method": "knn"}
-	
-	comparison = ModelComparison()
-	
-	return comparison.compare(
-		configuration_rf,
-		configuration_knn,
-		n_repeats=10,
-		comparison_name="KOC_v1_RF_vs_KNN",
-	)
-
-
-def koc_rf_feature_selection_comparison() -> pd.DataFrame:
-	"""Compare random forest models with and without feature selection on the KOC v1 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "KOC v1 modeling",
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-		"qsar_method": "rf",
-	}
-	
-	configuration_fs = shared_configuration | {"feature_selection": True}
-	configuration_no_fs = shared_configuration | {"feature_selection": False}
-	
-	comparison = ModelComparison()
-	
-	result = comparison.compare(
-		configuration_fs,
-		configuration_no_fs,
-		n_repeats=5,
-		comparison_name="KOC_v1_RF_FS_vs_No_FS"
-	)
-
-	return result
-
-
-def koc_rf_hyperparameters_comparison() -> pd.DataFrame:
-	"""Compare random forest models with and without hyperparameter tuning on the KOC v1 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "KOC v1 modeling",
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-		"qsar_method": "rf",
-	}
-	
-	configuration_no_hp = shared_configuration
-	configuration_hp = shared_configuration | {
-		"hyperparameters": {"hyperparameter_grid": RF_HYPERPARAMETERS}
-	}
-	
-	comparison = ModelComparison()
-	
-	result = comparison.compare(
-		configuration_no_hp,
-		configuration_hp,
-		n_repeats=5,
-		comparison_name="KOC_v1_RF_hyperparameters_comparison"
-	)
-
-	return result
-
-
-def koc_rf_feature_set_comparisons() -> pd.DataFrame:
-	"""Compare random forest models with different feature sets on the KOC v1 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "KOC v1 modeling",
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"feature_selection": False,
-		"write_to_db": False,
-		"qsar_method": "rf"
-	}
-
-	configurations = []
-	for descriptor_set in DESCRIPTOR_SETS:
-		configurations.append(shared_configuration | {"descriptor_set_name": DESCRIPTOR_SETS[descriptor_set]})
-
-	comparison = ModelComparison()
-
-	# comparisons = comparison.build_configurations(
-	# 	configurations,
-	# 	n_repeats=10,
-	# )
-
-	comparisons = pd.DataFrame()
-	for i in range(len(configurations)):
-		for j in range(i + 1, len(configurations)):
-			temp = comparison.compare(
-				configurations[i],
-				configurations[j],
-				n_repeats=10,
-				comparison_name=f"KOC_v1_RF_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}",
-			)
-			comparisons = pd.concat([comparisons, temp], ignore_index=True)
-
-	return comparisons
-
-
-def bcf_rf_vs_gcm() -> pd.DataFrame:
-	"""Compare random forest and group contribution models on the BCF v1 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "exp_prop_BCF_v1_modeling",
-		"feature_selection": False,
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_gcm = shared_configuration | {"qsar_method": "gcm"}
-	
-	comparison = ModelComparison()
-	
-	return comparison.compare(
-		configuration_rf,
-		configuration_gcm,
-		n_repeats=10,
-		comparison_name="BCF_v1_RF_vs_GCM",
-	)
-
-
-def bcf_rf_vs_xgboost() -> pd.DataFrame:
-	"""Compare random forest and XGBoost models on the BCF v1 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "exp_prop_BCF_v1_modeling",
-		"feature_selection": False,
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_xgb = shared_configuration | {"qsar_method": "xgb"}
-	
-	comparison = ModelComparison()
-	
-	return comparison.compare(
-		configuration_rf,
-		configuration_xgb,
-		n_repeats=10,
-		comparison_name="BCF_v1_RF_vs_XGB",
-	)
-
-
-def bcf_rf_vs_knn() -> pd.DataFrame:
-	"""Compare random forest and KNN models on the BCF v1 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "exp_prop_BCF_v1_modeling",
-		"feature_selection": False,
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_knn = shared_configuration | {"qsar_method": "knn"}
-	
-	comparison = ModelComparison()
-	
-	return comparison.compare(
-		configuration_rf,
-		configuration_knn,
-		n_repeats=10,
-		comparison_name="BCF_v1_RF_vs_KNN",
-	)
-
-
-def bcf_rf_feature_selection_comparison() -> pd.DataFrame:
-	"""Compare random forest models with and without feature selection on the BCF v1 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "exp_prop_BCF_v1_modeling",
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-		"qsar_method": "rf",
-	}
-	
-	configuration_fs = shared_configuration | {"feature_selection": True}
-	configuration_no_fs = shared_configuration | {"feature_selection": False}
-	
-	comparison = ModelComparison()
-	
-	result = comparison.compare(
-		configuration_fs,
-		configuration_no_fs,
-		n_repeats=5,
-		comparison_name="BCF_v1_RF_FS_vs_No_FS"
-	)
-
-	return result
-
-
-def bcf_rf_hyperparameters_comparison() -> pd.DataFrame:
-	"""Compare random forest models with and without hyperparameter tuning on the BCF v1 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "exp_prop_BCF_v1_modeling",
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-		"qsar_method": "rf",
-	}
-	
-	configuration_no_hp = shared_configuration
-	configuration_hp = shared_configuration | {
-		"hyperparameters": {"hyperparameter_grid": RF_HYPERPARAMETERS}
-	}
-	
-	comparison = ModelComparison()
-	
-	result = comparison.compare(
-		configuration_no_hp,
-		configuration_hp,
-		n_repeats=5,
-		comparison_name="BCF_v1_RF_hyperparameters_comparison"
-	)
-
-	return result
-
-
-def bcf_feature_set_comparisons() -> pd.DataFrame:
-	"""Compare random forest models with and without feature selection on the BCF v1 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "exp_prop_BCF_v1_modeling",
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"feature_selection": False,
-		"write_to_db": False,
-		"qsar_method": "rf"
-	}
-
-	configurations = []
-	for descriptor_set in DESCRIPTOR_SETS:
-		configurations.append(shared_configuration | {"descriptor_set_name": DESCRIPTOR_SETS[descriptor_set]})
-
-	comparison = ModelComparison()
-
-	comparisons = pd.DataFrame()
-	for i in range(len(configurations)):
-		for j in range(i + 1, len(configurations)):
-			temp = comparison.compare(
-				configurations[i],
-				configurations[j],
-				n_repeats=10,
-				comparison_name=f"BCF_v1_RF_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}",
-			)
-			comparisons = pd.concat([comparisons, temp], ignore_index=True)
-
-	return comparisons
-
-
-def physchem_rf_vs_gcm() -> pd.DataFrame:
-	"""Compare random forest and GCM models on the Physchem v1 datasets."""
-	shared_configuration: dict[str, object] = {
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-		"feature_selection": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_gcm = shared_configuration | {"qsar_method": "gcm"}
-	
-	comparison = ModelComparison()
-	
-	results = []
-	for prop in PHYSCHEM_PROPERTIES:
-		configuration_rf["dataset_name"] = f"{prop} v1 modeling"
-		configuration_gcm["dataset_name"] = f"{prop} v1 modeling"
-
-		result = comparison.compare(
+	@staticmethod
+	def koc_rf_vs_gcm() -> pd.DataFrame:
+		"""Compare random forest and group contribution models on the KOC v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": KOC_DATASET,
+			"feature_selection": False,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_gcm = shared_configuration | {"qsar_method": "gcm"}
+		
+		comparison = ModelComparison()
+		
+		return comparison.compare(
 			configuration_rf,
 			configuration_gcm,
 			n_repeats=10,
-			comparison_name=f"{prop}_v1_RF_vs_GCM"
+			comparison_name="KOC_v1_RF_vs_GCM",
 		)
-		results.append(result)
 
-	return results
-
-
-def physchem_rf_vs_xgboost() -> pd.DataFrame:
-	"""Compare random forest and XGBoost models on the Physchem v1 datasets."""
-	shared_configuration: dict[str, object] = {
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-		"feature_selection": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_xgb = shared_configuration | {"qsar_method": "xgb"}
-	
-	comparison = ModelComparison()
-	
-	results = []
-	for prop in PHYSCHEM_PROPERTIES:
-		configuration_rf["dataset_name"] = f"{prop} v1 modeling"
-		configuration_xgb["dataset_name"] = f"{prop} v1 modeling"
-
-		result = comparison.compare(
+	@staticmethod
+	def koc_rf_vs_xgboost() -> pd.DataFrame:
+		"""Compare random forest and XGBoost models on the KOC v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": KOC_DATASET,
+			"feature_selection": False,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_xgb = shared_configuration | {"qsar_method": "xgb"}
+		
+		comparison = ModelComparison()
+		
+		return comparison.compare(
 			configuration_rf,
 			configuration_xgb,
 			n_repeats=10,
-			comparison_name=f"{prop}_v1_RF_vs_XGB"
+			comparison_name="KOC_v1_RF_vs_XGB",
 		)
-		results.append(result)
 
-	return results
-
-
-def physchem_rf_vs_knn() -> pd.DataFrame:
-	"""Compare random forest and KNN models on the Physchem v1 datasets."""
-	shared_configuration: dict[str, object] = {
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-		"feature_selection": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_knn = shared_configuration | {"qsar_method": "knn"}
-	
-	comparison = ModelComparison()
-	
-	results = []
-	for prop in PHYSCHEM_PROPERTIES:
-		configuration_rf["dataset_name"] = f"{prop} v1 modeling"
-		configuration_knn["dataset_name"] = f"{prop} v1 modeling"
-
-		result = comparison.compare(
+	@staticmethod
+	def koc_rf_vs_knn() -> pd.DataFrame:
+		"""Compare random forest and KNN models on the KOC v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": KOC_DATASET,
+			"feature_selection": False,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_knn = shared_configuration | {"qsar_method": "knn"}
+		
+		comparison = ModelComparison()
+		
+		return comparison.compare(
 			configuration_rf,
 			configuration_knn,
 			n_repeats=10,
-			comparison_name=f"{prop}_v1_RF_vs_KNN"
+			comparison_name="KOC_v1_RF_vs_KNN",
 		)
-		results.append(result)
 
-	return results
-
-
-def physchem_rf_feature_selection_comparison() -> pd.DataFrame:
-	"""Compare random forest models with and without feature selection on the Physchem v1 datasets."""
-	shared_configuration: dict[str, object] = {
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-		"qsar_method": "rf",
-	}
-	
-	configuration_fs = shared_configuration | {"feature_selection": True}
-	configuration_no_fs = shared_configuration | {"feature_selection": False}
-	
-	comparison = ModelComparison()
-	
-	results = []
-	for prop in PHYSCHEM_PROPERTIES:
-		configuration_fs["dataset_name"] = f"{prop} v1 modeling"
-		configuration_no_fs["dataset_name"] = f"{prop} v1 modeling"
-
+	@staticmethod
+	def koc_rf_feature_selection_comparison() -> pd.DataFrame:
+		"""Compare random forest models with and without feature selection on the KOC v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": KOC_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "rf",
+		}
+		
+		configuration_fs = shared_configuration | {"feature_selection": True}
+		configuration_no_fs = shared_configuration | {"feature_selection": False}
+		
+		comparison = ModelComparison()
+		
 		result = comparison.compare(
 			configuration_fs,
 			configuration_no_fs,
 			n_repeats=5,
-			comparison_name=f"{prop}_v1_RF_FS_vs_No_FS"
+			comparison_name="KOC_v1_RF_FS_vs_No_FS"
 		)
-		results.append(result)
 
-	return results
+		return result
 
+	@staticmethod
+	def koc_xgb_feature_selection_comparison() -> pd.DataFrame:
+		"""Compare XGBoost models with and without feature selection on the KOC v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": KOC_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "xgb",
+		}
+		
+		configuration_fs = shared_configuration | {"feature_selection": True}
+		configuration_no_fs = shared_configuration | {"feature_selection": False}
+		
+		comparison = ModelComparison()
+		
+		result = comparison.compare(
+			configuration_fs,
+			configuration_no_fs,
+			n_repeats=5,
+			comparison_name="KOC_v1_XGB_FS_vs_No_FS"
+		)
 
-def physchem_rf_hyperparameters_comparison() -> pd.DataFrame:
-	"""Compare random forest models with and without hyperparameter tuning on the Physchem v1 datasets."""
-	shared_configuration: dict[str, object] = {
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-		"feature_selection": False,
-		"qsar_method": "rf",
-	}
-	
-	comparison = ModelComparison()
-	
-	comparisons = pd.DataFrame()
-	for prop in PHYSCHEM_PROPERTIES:
-		configuration = shared_configuration | {"dataset_name": f"{prop} v1 modeling"}
-		configuration_a = configuration
-		configuration_b = configuration | {
+		return result
+
+	@staticmethod
+	def koc_rf_hyperparameters_comparison() -> pd.DataFrame:
+		"""Compare random forest models with and without hyperparameter tuning on the KOC v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": KOC_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "rf",
+		}
+		
+		configuration_no_hp = shared_configuration
+		configuration_hp = shared_configuration | {
 			"hyperparameters": {"hyperparameter_grid": RF_HYPERPARAMETERS}
 		}
-
+		
+		comparison = ModelComparison()
+		
 		result = comparison.compare(
-			configuration_a,
-			configuration_b,
+			configuration_no_hp,
+			configuration_hp,
 			n_repeats=5,
-			comparison_name=f"{prop}_v1_RF_hyperparameters_comparison"
+			comparison_name="KOC_v1_RF_hyperparameters_comparison"
 		)
-		comparisons = pd.concat([comparisons, result], ignore_index=True)
 
-	return comparisons
+		return result
+
+	@staticmethod
+	def koc_xgb_hyperparameters_comparison() -> pd.DataFrame:
+		"""Compare XGBoost models with and without hyperparameter tuning on the KOC v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": KOC_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "xgb",
+		}
+		
+		configuration_no_hp = shared_configuration
+		configuration_hp = shared_configuration | {
+			"hyperparameters": {"hyperparameter_grid": XGB_HYPERPARAMETERS}
+		}
+		
+		comparison = ModelComparison()
+		
+		result = comparison.compare(
+			configuration_no_hp,
+			configuration_hp,
+			n_repeats=5,
+			comparison_name="KOC_v1_XGB_hyperparameters_comparison"
+		)
+
+		return result
+
+	@staticmethod
+	def koc_rf_feature_set_comparisons() -> pd.DataFrame:
+		"""Compare random forest models with different feature sets on the KOC v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": KOC_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"feature_selection": False,
+			"write_to_db": False,
+			"qsar_method": "rf"
+		}
+
+		configurations = []
+		for descriptor_set in DESCRIPTOR_SETS:
+			configurations.append(shared_configuration | {"descriptor_set_name": DESCRIPTOR_SETS[descriptor_set]})
+
+		comparison = ModelComparison()
+
+		# comparisons = comparison.build_configurations(
+		# 	configurations,
+		# 	n_repeats=10,
+		# )
+
+		comparisons = pd.DataFrame()
+		for i in range(len(configurations)):
+			for j in range(i + 1, len(configurations)):
+				if i != j:
+					temp = comparison.compare(
+						configurations[i],
+						configurations[j],
+						n_repeats=10,
+						comparison_name=f"KOC_v1_RF_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}",
+					)
+
+					comparisons = pd.concat([comparisons, temp], ignore_index=True)
+
+		return comparisons
+
+	@staticmethod
+	def koc_xgb_feature_set_comparisons() -> pd.DataFrame:
+		"""Compare XGBoost models with different feature sets on the KOC v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": KOC_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"feature_selection": False,
+			"write_to_db": False,
+			"qsar_method": "xgb"
+		}
+
+		configurations = []
+		for descriptor_set in DESCRIPTOR_SETS:
+			configurations.append(shared_configuration | {"descriptor_set_name": DESCRIPTOR_SETS[descriptor_set]})
+
+		comparison = ModelComparison()
+
+		# comparisons = comparison.build_configurations(
+		# 	configurations,
+		# 	n_repeats=10,
+		# )
+
+		comparisons = pd.DataFrame()
+		for i in range(len(configurations)):
+			for j in range(i + 1, len(configurations)):
+				if i != j:
+					temp = comparison.compare(
+						configurations[i],
+						configurations[j],
+						n_repeats=10,
+						comparison_name=f"KOC_v1_XGB_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}",
+					)
+
+					comparisons = pd.concat([comparisons, temp], ignore_index=True)
+
+		return comparisons
 
 
-def physchem_feature_set_comparisons() -> pd.DataFrame:
-	"""Compare random forest models with and without feature selection on the Physchem v1 datasets."""
-	shared_configuration: dict[str, object] = {
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-		"feature_selection": False,
-		"qsar_method": "rf",
-	}
-	
-	comparison = ModelComparison()
-	
-	comparisons = pd.DataFrame()
-	for prop in PHYSCHEM_PROPERTIES:
-		configuration = shared_configuration | {"dataset_name": f"{prop} v1 modeling"}
-		for i in range(len(DESCRIPTOR_SETS)):
-			for j in range(i + 1, len(DESCRIPTOR_SETS)):
-				configuration_a = configuration | {"descriptor_set_name": DESCRIPTOR_SETS[list(DESCRIPTOR_SETS.keys())[i]]}
-				configuration_b = configuration | {"descriptor_set_name": DESCRIPTOR_SETS[list(DESCRIPTOR_SETS.keys())[j]]}
+class BcfComparisons:
+	"""Run comparisons on the BCF dataset."""
+
+	@staticmethod
+	def bcf_rf_vs_gcm() -> pd.DataFrame:
+		"""Compare random forest and group contribution models on the BCF v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": BCF_DATASET,
+			"feature_selection": False,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_gcm = shared_configuration | {"qsar_method": "gcm"}
+		
+		comparison = ModelComparison()
+		
+		return comparison.compare(
+			configuration_rf,
+			configuration_gcm,
+			n_repeats=10,
+			comparison_name="BCF_v1_RF_vs_GCM",
+		)
+
+	@staticmethod
+	def bcf_rf_vs_xgboost() -> pd.DataFrame:
+		"""Compare random forest and XGBoost models on the BCF v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": BCF_DATASET,
+			"feature_selection": False,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_xgb = shared_configuration | {"qsar_method": "xgb"}
+		
+		comparison = ModelComparison()
+		
+		return comparison.compare(
+			configuration_rf,
+			configuration_xgb,
+			n_repeats=10,
+			comparison_name="BCF_v1_RF_vs_XGB",
+		)
+
+	@staticmethod
+	def bcf_rf_vs_knn() -> pd.DataFrame:
+		"""Compare random forest and KNN models on the BCF v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": BCF_DATASET,
+			"feature_selection": False,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_knn = shared_configuration | {"qsar_method": "knn"}
+		
+		comparison = ModelComparison()
+		
+		return comparison.compare(
+			configuration_rf,
+			configuration_knn,
+			n_repeats=10,
+			comparison_name="BCF_v1_RF_vs_KNN",
+		)
+
+	@staticmethod
+	def bcf_rf_feature_selection_comparison() -> pd.DataFrame:
+		"""Compare random forest models with and without feature selection on the BCF v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": BCF_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "rf",
+		}
+		
+		configuration_fs = shared_configuration | {"feature_selection": True}
+		configuration_no_fs = shared_configuration | {"feature_selection": False}
+		
+		comparison = ModelComparison()
+		
+		result = comparison.compare(
+			configuration_fs,
+			configuration_no_fs,
+			n_repeats=5,
+			comparison_name="BCF_v1_RF_FS_vs_No_FS"
+		)
+
+		return result
+
+	@staticmethod
+	def bcf_xgb_feature_selection_comparison() -> pd.DataFrame:
+		"""Compare XGBoost models with and without feature selection on the BCF v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": BCF_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "xgb",
+		}
+		
+		configuration_fs = shared_configuration | {"feature_selection": True}
+		configuration_no_fs = shared_configuration | {"feature_selection": False}
+		
+		comparison = ModelComparison()
+		
+		result = comparison.compare(
+			configuration_fs,
+			configuration_no_fs,
+			n_repeats=5,
+			comparison_name="BCF_v1_XGB_FS_vs_No_FS"
+		)
+
+		return result
+
+	@staticmethod
+	def bcf_rf_hyperparameters_comparison() -> pd.DataFrame:
+		"""Compare random forest models with and without hyperparameter tuning on the BCF v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": BCF_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "rf",
+		}
+		
+		configuration_no_hp = shared_configuration
+		configuration_hp = shared_configuration | {
+			"hyperparameters": {"hyperparameter_grid": RF_HYPERPARAMETERS}
+		}
+		
+		comparison = ModelComparison()
+		
+		result = comparison.compare(
+			configuration_no_hp,
+			configuration_hp,
+			n_repeats=5,
+			comparison_name="BCF_v1_RF_hyperparameters_comparison"
+		)
+
+		return result
+
+	@staticmethod
+	def bcf_xgb_hyperparameters_comparison() -> pd.DataFrame:
+		"""Compare XGBoost models with and without hyperparameter tuning on the BCF v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": BCF_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "xgb",
+		}
+		
+		configuration_no_hp = shared_configuration
+		configuration_hp = shared_configuration | {
+			"hyperparameters": {"hyperparameter_grid": XGB_HYPERPARAMETERS}
+		}
+		
+		comparison = ModelComparison()
+		
+		result = comparison.compare(
+			configuration_no_hp,
+			configuration_hp,
+			n_repeats=5,
+			comparison_name="BCF_v1_XGB_hyperparameters_comparison"
+		)
+
+		return result
+
+	@staticmethod
+	def bcf_feature_set_comparisons() -> pd.DataFrame:
+		"""Compare random forest models with and without feature selection on the BCF v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": BCF_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"feature_selection": False,
+			"write_to_db": False,
+			"qsar_method": "rf"
+		}
+
+		configurations = []
+		for descriptor_set in DESCRIPTOR_SETS:
+			configurations.append(shared_configuration | {"descriptor_set_name": DESCRIPTOR_SETS[descriptor_set]})
+
+		comparison = ModelComparison()
+
+		comparisons = pd.DataFrame()
+		for i in range(len(configurations)):
+			for j in range(i + 1, len(configurations)):
+				if i != j:
+					temp = comparison.compare(
+						configurations[i],
+						configurations[j],
+						n_repeats=10,
+						comparison_name=f"BCF_v1_RF_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}",
+					)
+
+					comparisons = pd.concat([comparisons, temp], ignore_index=True)
+
+		return comparisons
+
+	@staticmethod
+	def bcf_xgb_feature_set_comparisons() -> pd.DataFrame:
+		"""Compare XGBoost models with and without feature selection on the BCF v1 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": BCF_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"feature_selection": False,
+			"write_to_db": False,
+			"qsar_method": "xgb"
+		}
+
+		configurations = []
+		for descriptor_set in DESCRIPTOR_SETS:
+			configurations.append(shared_configuration | {"descriptor_set_name": DESCRIPTOR_SETS[descriptor_set]})
+
+		comparison = ModelComparison()
+
+		comparisons = pd.DataFrame()
+		for i in range(len(configurations)):
+			for j in range(i + 1, len(configurations)):
+				if i != j:
+					temp = comparison.compare(
+						configurations[i],
+						configurations[j],
+						n_repeats=10,
+						comparison_name=f"BCF_v1_XGB_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}",
+					)
+
+					comparisons = pd.concat([comparisons, temp], ignore_index=True)
+
+		return comparisons
+
+
+class PhyschemComparisons:
+	"""Run comparisons on the Physchem datasets."""
+
+	@staticmethod
+	def physchem_rf_vs_gcm() -> pd.DataFrame:
+		"""Compare random forest and GCM models on the Physchem v1 datasets."""
+		shared_configuration: dict[str, object] = {
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"feature_selection": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_gcm = shared_configuration | {"qsar_method": "gcm"}
+		
+		comparison = ModelComparison()
+		
+		results = []
+		for prop in PHYSCHEM_PROPERTIES:
+			configuration_rf["dataset_name"] = f"{prop} v1 modeling"
+			configuration_gcm["dataset_name"] = f"{prop} v1 modeling"
+
+			result = comparison.compare(
+				configuration_rf,
+				configuration_gcm,
+				n_repeats=10,
+				comparison_name=f"{prop}_v1_RF_vs_GCM"
+			)
+			results.append(result)
+
+		return results
+
+	@staticmethod
+	def physchem_rf_vs_xgboost() -> pd.DataFrame:
+		"""Compare random forest and XGBoost models on the Physchem v1 datasets."""
+		shared_configuration: dict[str, object] = {
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"feature_selection": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_xgb = shared_configuration | {"qsar_method": "xgb"}
+		
+		comparison = ModelComparison()
+		
+		results = []
+		for prop in PHYSCHEM_PROPERTIES:
+			configuration_rf["dataset_name"] = f"{prop} v1 modeling"
+			configuration_xgb["dataset_name"] = f"{prop} v1 modeling"
+
+			result = comparison.compare(
+				configuration_rf,
+				configuration_xgb,
+				n_repeats=10,
+				comparison_name=f"{prop}_v1_RF_vs_XGB"
+			)
+			results.append(result)
+
+		return results
+
+	@staticmethod
+	def physchem_rf_vs_knn() -> pd.DataFrame:
+		"""Compare random forest and KNN models on the Physchem v1 datasets."""
+		shared_configuration: dict[str, object] = {
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"feature_selection": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_knn = shared_configuration | {"qsar_method": "knn"}
+		
+		comparison = ModelComparison()
+		
+		results = []
+		for prop in PHYSCHEM_PROPERTIES:
+			configuration_rf["dataset_name"] = f"{prop} v1 modeling"
+			configuration_knn["dataset_name"] = f"{prop} v1 modeling"
+
+			result = comparison.compare(
+				configuration_rf,
+				configuration_knn,
+				n_repeats=10,
+				comparison_name=f"{prop}_v1_RF_vs_KNN"
+			)
+			results.append(result)
+
+		return results
+
+	@staticmethod
+	def physchem_rf_feature_selection_comparison() -> pd.DataFrame:
+		"""Compare random forest models with and without feature selection on the Physchem v1 datasets."""
+		shared_configuration: dict[str, object] = {
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "rf",
+		}
+		
+		configuration_fs = shared_configuration | {"feature_selection": True}
+		configuration_no_fs = shared_configuration | {"feature_selection": False}
+		
+		comparison = ModelComparison()
+		
+		results = []
+		for prop in PHYSCHEM_PROPERTIES:
+			configuration_fs["dataset_name"] = f"{prop} v1 modeling"
+			configuration_no_fs["dataset_name"] = f"{prop} v1 modeling"
+
+			result = comparison.compare(
+				configuration_fs,
+				configuration_no_fs,
+				n_repeats=5,
+				comparison_name=f"{prop}_v1_RF_FS_vs_No_FS"
+			)
+			results.append(result)
+
+		return results
+
+	@staticmethod
+	def physchem_xgb_feature_selection_comparison() -> pd.DataFrame:
+		"""Compare XGBoost models with and without feature selection on the Physchem v1 datasets."""
+		shared_configuration: dict[str, object] = {
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "xgb",
+		}
+		
+		configuration_fs = shared_configuration | {"feature_selection": True}
+		configuration_no_fs = shared_configuration | {"feature_selection": False}
+		
+		comparison = ModelComparison()
+		
+		results = []
+		for prop in PHYSCHEM_PROPERTIES:
+			configuration_fs["dataset_name"] = f"{prop} v1 modeling"
+			configuration_no_fs["dataset_name"] = f"{prop} v1 modeling"
+
+			result = comparison.compare(
+				configuration_fs,
+				configuration_no_fs,
+				n_repeats=5,
+				comparison_name=f"{prop}_v1_XGB_FS_vs_No_FS"
+			)
+			results.append(result)
+
+		return results
+
+	@staticmethod
+	def physchem_rf_hyperparameters_comparison() -> pd.DataFrame:
+		"""Compare random forest models with and without hyperparameter tuning on the Physchem v1 datasets."""
+		shared_configuration: dict[str, object] = {
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"feature_selection": False,
+			"qsar_method": "rf",
+		}
+		
+		comparison = ModelComparison()
+		
+		comparisons = pd.DataFrame()
+		for prop in PHYSCHEM_PROPERTIES:
+			configuration = shared_configuration | {"dataset_name": f"{prop} v1 modeling"}
+			configuration_a = configuration
+			configuration_b = configuration | {
+				"hyperparameters": {"hyperparameter_grid": RF_HYPERPARAMETERS}
+			}
 
 			result = comparison.compare(
 				configuration_a,
 				configuration_b,
-				n_repeats=10,
-				comparison_name=f"{prop}_v1_RF_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}"
+				n_repeats=5,
+				comparison_name=f"{prop}_v1_RF_hyperparameters_comparison"
 			)
 			comparisons = pd.concat([comparisons, result], ignore_index=True)
 
-	return comparisons
+		return comparisons
 
+	@staticmethod
+	def physchem_xgb_hyperparameters_comparison() -> pd.DataFrame:
+		"""Compare XGBoost models with and without hyperparameter tuning on the Physchem v1 datasets."""
+		shared_configuration: dict[str, object] = {
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"feature_selection": False,
+			"qsar_method": "xgb",
+		}
+		
+		comparison = ModelComparison()
+		
+		comparisons = pd.DataFrame()
+		for prop in PHYSCHEM_PROPERTIES:
+			configuration = shared_configuration | {"dataset_name": f"{prop} v1 modeling"}
+			configuration_a = configuration
+			configuration_b = configuration | {
+				"hyperparameters": {"hyperparameter_grid": XGB_HYPERPARAMETERS}
+			}
 
-def rbiodeg_rf_vs_gcm() -> pd.DataFrame:
-	"""Compare random forest and group contribution models on the RBIODEG_301F v2 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "exp_prop_RBIODEG_301F v2 modeling",
-		"feature_selection": False,
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_gcm = shared_configuration | {"qsar_method": "gcm"}
-	
-	comparison = ModelComparison()
-	
-	return comparison.compare(
-		configuration_rf,
-		configuration_gcm,
-		n_repeats=10,
-		comparison_name="RBIODEG_301F_v2_RF_vs_GCM",
-	)
-
-
-def rbiodeg_rf_vs_xgboost() -> pd.DataFrame:
-	"""Compare random forest and XGBoost models on the RBIODEG_301F v2 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "exp_prop_RBIODEG_301F v2 modeling",
-		"feature_selection": False,
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_xgb = shared_configuration | {"qsar_method": "xgb"}
-	
-	comparison = ModelComparison()
-	
-	return comparison.compare(
-		configuration_rf,
-		configuration_xgb,
-		n_repeats=10,
-		comparison_name="RBIODEG_301F_v2_RF_vs_XGB",
-	)
-
-
-def rbiodeg_rf_vs_knn() -> pd.DataFrame:
-	"""Compare random forest and KNN models on the RBIODEG_301F v2 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "exp_prop_RBIODEG_301F v2 modeling",
-		"feature_selection": False,
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_knn = shared_configuration | {"qsar_method": "knn"}
-	
-	comparison = ModelComparison()
-	
-	return comparison.compare(
-		configuration_rf,
-		configuration_knn,
-		n_repeats=10,
-		comparison_name="RBIODEG_301F_v2_RF_vs_KNN",
-	)
-
-
-def rbiodeg_rf_feature_selection_comparison() -> pd.DataFrame:
-	"""Compare random forest models with and without feature selection on the RBIODEG_301F v2 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "exp_prop_RBIODEG_301F v2 modeling",
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-		"qsar_method": "rf",
-	}
-	
-	configuration_fs = shared_configuration | {"feature_selection": True}
-	configuration_no_fs = shared_configuration | {"feature_selection": False}
-	
-	comparison = ModelComparison()
-	
-	result = comparison.compare(
-		configuration_fs,
-		configuration_no_fs,
-		n_repeats=5,
-		comparison_name="RBIODEG_301F_v2_RF_FS_vs_No_FS"
-	)
-
-	return result
-
-
-def rbiodeg_rf_hyperparameters_comparison() -> pd.DataFrame:
-	"""Compare random forest models with and without hyperparameter tuning on the RBIODEG_301F v2 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "exp_prop_RBIODEG_301F v2 modeling",
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-		"qsar_method": "rf",
-	}
-	
-	configuration_no_hp = shared_configuration
-	configuration_hp = shared_configuration | {
-		"hyperparameters": {"hyperparameter_grid": RF_HYPERPARAMETERS}
-	}
-	
-	comparison = ModelComparison()
-	
-	result = comparison.compare(
-		configuration_no_hp,
-		configuration_hp,
-		n_repeats=5,
-		comparison_name="RBIODEG_301F_v2_RF_hyperparameters_comparison"
-	)
-
-	return result
-
-
-def rbiodeg_feature_set_comparisons() -> pd.DataFrame:
-	"""Compare random forest models with and without feature selection on the RBIODEG_301F v2 dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "exp_prop_RBIODEG_301F v2 modeling",
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"feature_selection": False,
-		"write_to_db": False,
-		"qsar_method": "rf"
-	}
-
-	configurations = []
-	for descriptor_set in DESCRIPTOR_SETS:
-		configurations.append(shared_configuration | {"descriptor_set_name": DESCRIPTOR_SETS[descriptor_set]})
-
-	comparison = ModelComparison()
-
-	comparisons = pd.DataFrame()
-	for i in range(len(configurations)):
-		for j in range(i + 1, len(configurations)):
-			temp = comparison.compare(
-				configurations[i],
-				configurations[j],
-				n_repeats=10,
-				comparison_name=f"RBIODEG_301F_v2_RF_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}",
+			result = comparison.compare(
+				configuration_a,
+				configuration_b,
+				n_repeats=5,
+				comparison_name=f"{prop}_v1_XGB_hyperparameters_comparison"
 			)
-			comparisons = pd.concat([comparisons, temp], ignore_index=True)
+			comparisons = pd.concat([comparisons, result], ignore_index=True)
 
-	return comparisons
+		return comparisons
 
-
-def fishtox_rf_vs_gcm() -> pd.DataFrame:
-	"""Compare random forest and group contribution models on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "ECOTOX_2024_12_12_96HR_Fish_LC50_v3a modeling",
-		"feature_selection": False,
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_gcm = shared_configuration | {"qsar_method": "gcm"}
-	
-	comparison = ModelComparison()
-	
-	return comparison.compare(
-		configuration_rf,
-		configuration_gcm,
-		n_repeats=10,
-		comparison_name="FISHTOX_v3a_RF_vs_GCM",
-	)
-
-
-def fishtox_rf_vs_xgboost() -> pd.DataFrame:
-	"""Compare random forest and XGBoost models on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "ECOTOX_2024_12_12_96HR_Fish_LC50_v3a modeling",
-		"feature_selection": False,
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_xgb = shared_configuration | {"qsar_method": "xgb"}
-	
-	comparison = ModelComparison()
-	
-	return comparison.compare(
-		configuration_rf,
-		configuration_xgb,
-		n_repeats=10,
-		comparison_name="FISHTOX_v3a_RF_vs_XGB",
-	)
-
-
-def fishtox_rf_vs_knn() -> pd.DataFrame:
-	"""Compare random forest and KNN models on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "ECOTOX_2024_12_12_96HR_Fish_LC50_v3a modeling",
-		"feature_selection": False,
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-	}
-	
-	configuration_rf = shared_configuration | {"qsar_method": "rf"}
-	configuration_knn = shared_configuration | {"qsar_method": "knn"}
-	
-	comparison = ModelComparison()
-	
-	return comparison.compare(
-		configuration_rf,
-		configuration_knn,
-		n_repeats=10,
-		comparison_name="FISHTOX_v3a_RF_vs_KNN",
-	)
-
-
-def fishtox_rf_feature_selection_comparison() -> pd.DataFrame:
-	"""Compare random forest models with and without feature selection on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "ECOTOX_2024_12_12_96HR_Fish_LC50_v3a modeling",
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-		"qsar_method": "rf",
-	}
-	
-	configuration_fs = shared_configuration | {"feature_selection": True}
-	configuration_no_fs = shared_configuration | {"feature_selection": False}
-	
-	comparison = ModelComparison()
-	
-	result = comparison.compare(
-		configuration_fs,
-		configuration_no_fs,
-		n_repeats=5,
-		comparison_name="FISHTOX_v3a_RF_FS_vs_No_FS"
-	)
-
-	return result
-
-
-def fishtox_rf_hyperparameters_comparison() -> pd.DataFrame:
-	"""Compare random forest models with and without hyperparameter tuning on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "ECOTOX_2024_12_12_96HR_Fish_LC50_v3a modeling",
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"write_to_db": False,
-		"qsar_method": "rf",
-	}
-	
-	configuration_no_hp = shared_configuration
-	configuration_hp = shared_configuration | {
-		"hyperparameters": {"hyperparameter_grid": RF_HYPERPARAMETERS}
-	}
-	
-	comparison = ModelComparison()
-	
-	result = comparison.compare(
-		configuration_no_hp,
-		configuration_hp,
-		n_repeats=5,
-		comparison_name="FISHTOX_v3a_RF_hyperparameters_comparison"
-	)
-
-	return result
-
-
-def fishtox_feature_set_comparisons() -> pd.DataFrame:
-	"""Compare random forest models with and without feature selection on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
-	shared_configuration: dict[str, object] = {
-		"dataset_name": "ECOTOX_2024_12_12_96HR_Fish_LC50_v3a modeling",
-		"ad_measure": AD_MEASURES,
-		"run_AD": True,
-		"feature_selection": False,
-		"write_to_db": False,
-		"qsar_method": "rf"
-	}
-
-	configurations = []
-	for descriptor_set in DESCRIPTOR_SETS:
-		configurations.append(shared_configuration | {"descriptor_set_name": DESCRIPTOR_SETS[descriptor_set]})
-
-	comparison = ModelComparison()
-
-	comparisons = pd.DataFrame()
-	for i in range(len(configurations)):
-		for j in range(i + 1, len(configurations)):
-			temp = comparison.compare(
-				configurations[i],
-				configurations[j],
-				n_repeats=10,
-				comparison_name=f"FISHTOX_v3a_RF_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}",
+	@staticmethod
+	def physchem_feature_set_comparisons() -> pd.DataFrame:
+		"""Compare descriptor sets on each Physchem v1 dataset using one shared cohort."""
+		shared_configuration: dict[str, object] = {
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"feature_selection": False,
+			"qsar_method": "rf",
+		}
+		
+		comparison = ModelComparison()
+		
+		comparisons = pd.DataFrame()
+		for prop in PHYSCHEM_PROPERTIES:
+			configuration = shared_configuration | {"dataset_name": f"{prop} v1 modeling"}
+			configurations = [
+				configuration | {"descriptor_set_name": descriptor_set_name}
+				for descriptor_set_name in DESCRIPTOR_SETS.values()
+			]
+			runner = RunDataset()
+			params = [comparison._prepare_params(runner, candidate) for candidate in configurations]
+			for candidate in params:
+				runner.query_dataframes(candidate)
+			if any(candidate.df_training is None for candidate in params):
+				raise ValueError("RunDataset did not provide every descriptor set's training dataframe")
+			aligned_training_data = comparison._align_training_dataframes(
+				[candidate.df_training for candidate in params if candidate.df_training is not None]
 			)
-			comparisons = pd.concat([comparisons, temp], ignore_index=True)
+			for candidate, training_data in zip(params, aligned_training_data):
+				candidate.df_training = training_data
 
-	return comparisons
+			for i in range(len(DESCRIPTOR_SETS)):
+				for j in range(i + 1, len(DESCRIPTOR_SETS)):
+					result = comparison.compare(
+						params[i],
+						params[j],
+						n_repeats=10,
+						comparison_name=f"{prop}_v1_RF_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}"
+					)
 
+					comparisons = pd.concat([comparisons, result], ignore_index=True)
+
+		return comparisons
+
+	@staticmethod
+	def physchem_xgb_feature_set_comparisons() -> pd.DataFrame:
+		"""Compare descriptor sets on each Physchem v1 dataset using one shared cohort."""
+		shared_configuration: dict[str, object] = {
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"feature_selection": False,
+			"qsar_method": "xgb",
+		}
+		
+		comparison = ModelComparison()
+		
+		comparisons = pd.DataFrame()
+		for prop in PHYSCHEM_PROPERTIES:
+			configuration = shared_configuration | {"dataset_name": f"{prop} v1 modeling"}
+			configurations = [
+				configuration | {"descriptor_set_name": descriptor_set_name}
+				for descriptor_set_name in DESCRIPTOR_SETS.values()
+			]
+			runner = RunDataset()
+			params = [comparison._prepare_params(runner, candidate) for candidate in configurations]
+			for candidate in params:
+				runner.query_dataframes(candidate)
+			if any(candidate.df_training is None for candidate in params):
+				raise ValueError("RunDataset did not provide every descriptor set's training dataframe")
+			aligned_training_data = comparison._align_training_dataframes(
+				[candidate.df_training for candidate in params if candidate.df_training is not None]
+			)
+			for candidate, training_data in zip(params, aligned_training_data):
+				candidate.df_training = training_data
+
+			for i in range(len(DESCRIPTOR_SETS)):
+				for j in range(i + 1, len(DESCRIPTOR_SETS)):
+					result = comparison.compare(
+						params[i],
+						params[j],
+						n_repeats=10,
+						comparison_name=f"{prop}_v1_XGB_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}"
+					)
+
+					comparisons = pd.concat([comparisons, result], ignore_index=True)
+
+		return comparisons
+
+
+class RBiodegComparisons:
+	"""Run comparisons on the RBiodeg dataset."""
+
+	@staticmethod
+	def rbiodeg_rf_vs_gcm() -> pd.DataFrame:
+		"""Compare random forest and group contribution models on the RBIODEG_301F v4 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": RBIODEG_DATASET,
+			"feature_selection": False,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_gcm = shared_configuration | {"qsar_method": "gcm"}
+		
+		comparison = ModelComparison()
+		
+		return comparison.compare(
+			configuration_rf,
+			configuration_gcm,
+			n_repeats=10,
+			comparison_name="RBIODEG_301F_v4_RF_vs_GCM",
+		)
+
+	@staticmethod
+	def rbiodeg_rf_vs_xgboost() -> pd.DataFrame:
+		"""Compare random forest and XGBoost models on the RBIODEG_301F v4 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": RBIODEG_DATASET,
+			"feature_selection": False,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_xgb = shared_configuration | {"qsar_method": "xgb"}
+		
+		comparison = ModelComparison()
+		
+		return comparison.compare(
+			configuration_rf,
+			configuration_xgb,
+			n_repeats=10,
+			comparison_name="RBIODEG_301F_v4_RF_vs_XGB",
+		)
+
+	@staticmethod
+	def rbiodeg_rf_vs_knn() -> pd.DataFrame:
+		"""Compare random forest and KNN models on the RBIODEG_301F v4 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": RBIODEG_DATASET,
+			"feature_selection": False,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_knn = shared_configuration | {"qsar_method": "knn"}
+		
+		comparison = ModelComparison()
+		
+		return comparison.compare(
+			configuration_rf,
+			configuration_knn,
+			n_repeats=10,
+			comparison_name="RBIODEG_301F_v4_RF_vs_KNN",
+		)
+
+	@staticmethod
+	def rbiodeg_rf_feature_selection_comparison() -> pd.DataFrame:
+		"""Compare random forest models with and without feature selection on the RBIODEG_301F v4 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": RBIODEG_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "rf",
+		}
+		
+		configuration_fs = shared_configuration | {"feature_selection": True}
+		configuration_no_fs = shared_configuration | {"feature_selection": False}
+		
+		comparison = ModelComparison()
+		
+		result = comparison.compare(
+			configuration_fs,
+			configuration_no_fs,
+			n_repeats=5,
+			comparison_name="RBIODEG_301F_v4_RF_FS_vs_No_FS"
+		)
+
+		return result
+
+	@staticmethod
+	def rbiodeg_xgb_feature_selection_comparison() -> pd.DataFrame:
+		"""Compare XGBoost models with and without feature selection on the RBIODEG_301F v4 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": RBIODEG_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "xgb",
+		}
+		
+		configuration_fs = shared_configuration | {"feature_selection": True}
+		configuration_no_fs = shared_configuration | {"feature_selection": False}
+		
+		comparison = ModelComparison()
+		
+		result = comparison.compare(
+			configuration_fs,
+			configuration_no_fs,
+			n_repeats=5,
+			comparison_name="RBIODEG_301F_v4_XGB_FS_vs_No_FS"
+		)
+
+		return result
+
+	@staticmethod
+	def rbiodeg_rf_hyperparameters_comparison() -> pd.DataFrame:
+		"""Compare random forest models with and without hyperparameter tuning on the RBIODEG_301F v4 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": RBIODEG_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "rf",
+		}
+		
+		configuration_no_hp = shared_configuration
+		configuration_hp = shared_configuration | {
+			"hyperparameters": {"hyperparameter_grid": RF_HYPERPARAMETERS}
+		}
+		
+		comparison = ModelComparison()
+		
+		result = comparison.compare(
+			configuration_no_hp,
+			configuration_hp,
+			n_repeats=5,
+			comparison_name="RBIODEG_301F_v4_RF_hyperparameters_comparison"
+		)
+
+		return result
+
+	@staticmethod
+	def rbiodeg_xgb_hyperparameters_comparison() -> pd.DataFrame:
+		"""Compare XGBoost models with and without hyperparameter tuning on the RBIODEG_301F v4 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": RBIODEG_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "xgb",
+		}
+		
+		configuration_no_hp = shared_configuration
+		configuration_hp = shared_configuration | {
+			"hyperparameters": {"hyperparameter_grid": XGB_HYPERPARAMETERS}
+		}
+		
+		comparison = ModelComparison()
+		
+		result = comparison.compare(
+			configuration_no_hp,
+			configuration_hp,
+			n_repeats=5,
+			comparison_name="RBIODEG_301F_v4_XGB_hyperparameters_comparison"
+		)
+
+		return result
+
+	@staticmethod
+	def rbiodeg_feature_set_comparisons() -> pd.DataFrame:
+		"""Compare random forest models with and without feature selection on the RBIODEG_301F v4 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": RBIODEG_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"feature_selection": False,
+			"write_to_db": False,
+			"qsar_method": "rf"
+		}
+
+		configurations = []
+		for descriptor_set in DESCRIPTOR_SETS:
+			configurations.append(shared_configuration | {"descriptor_set_name": DESCRIPTOR_SETS[descriptor_set]})
+
+		comparison = ModelComparison()
+
+		comparisons = pd.DataFrame()
+		for i in range(len(configurations)):
+			for j in range(i + 1, len(configurations)):
+				if i != j:
+					temp = comparison.compare(
+						configurations[i],
+						configurations[j],
+						n_repeats=10,
+						comparison_name=f"RBIODEG_301F_v4_RF_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}",
+					)
+					
+					comparisons = pd.concat([comparisons, temp], ignore_index=True)
+
+		return comparisons
+
+	@staticmethod
+	def rbiodeg_xgb_feature_set_comparisons() -> pd.DataFrame:
+		"""Compare XGBoost models with and without feature selection on the RBIODEG_301F v4 dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": RBIODEG_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"feature_selection": False,
+			"write_to_db": False,
+			"qsar_method": "xgb"
+		}
+
+		configurations = []
+		for descriptor_set in DESCRIPTOR_SETS:
+			configurations.append(shared_configuration | {"descriptor_set_name": DESCRIPTOR_SETS[descriptor_set]})
+
+		comparison = ModelComparison()
+
+		comparisons = pd.DataFrame()
+		for i in range(len(configurations)):
+			for j in range(i + 1, len(configurations)):
+				if i != j:
+					temp = comparison.compare(
+						configurations[i],
+						configurations[j],
+						n_repeats=10,
+						comparison_name=f"RBIODEG_301F_v4_XGB_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}",
+					)
+					
+					comparisons = pd.concat([comparisons, temp], ignore_index=True)
+
+		return comparisons
+
+
+class FishtoxComparisons:
+	"""Run comparisons on the Fishtox dataset."""
+	
+	@staticmethod
+	def fishtox_rf_vs_gcm() -> pd.DataFrame:
+		"""Compare random forest and group contribution models on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": FISHTOX_DATASET,
+			"feature_selection": False,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_gcm = shared_configuration | {"qsar_method": "gcm"}
+		
+		comparison = ModelComparison()
+		
+		return comparison.compare(
+			configuration_rf,
+			configuration_gcm,
+			n_repeats=10,
+			comparison_name="FISHTOX_v3a_RF_vs_GCM",
+		)
+
+	@staticmethod
+	def fishtox_rf_vs_xgboost() -> pd.DataFrame:
+		"""Compare random forest and XGBoost models on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": FISHTOX_DATASET,
+			"feature_selection": False,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_xgb = shared_configuration | {"qsar_method": "xgb"}
+		
+		comparison = ModelComparison()
+		
+		return comparison.compare(
+			configuration_rf,
+			configuration_xgb,
+			n_repeats=10,
+			comparison_name="FISHTOX_v3a_RF_vs_XGB",
+		)
+
+	@staticmethod
+	def fishtox_rf_vs_knn() -> pd.DataFrame:
+		"""Compare random forest and KNN models on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": FISHTOX_DATASET,
+			"feature_selection": False,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+		}
+		
+		configuration_rf = shared_configuration | {"qsar_method": "rf"}
+		configuration_knn = shared_configuration | {"qsar_method": "knn"}
+		
+		comparison = ModelComparison()
+		
+		return comparison.compare(
+			configuration_rf,
+			configuration_knn,
+			n_repeats=10,
+			comparison_name="FISHTOX_v3a_RF_vs_KNN",
+		)
+
+	@staticmethod
+	def fishtox_rf_feature_selection_comparison() -> pd.DataFrame:
+		"""Compare random forest models with and without feature selection on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": FISHTOX_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "rf",
+		}
+		
+		configuration_fs = shared_configuration | {"feature_selection": True}
+		configuration_no_fs = shared_configuration | {"feature_selection": False}
+		
+		comparison = ModelComparison()
+		
+		result = comparison.compare(
+			configuration_fs,
+			configuration_no_fs,
+			n_repeats=5,
+			comparison_name="FISHTOX_v3a_RF_FS_vs_No_FS"
+		)
+
+		return result
+
+	@staticmethod
+	def fishtox_xgb_feature_selection_comparison() -> pd.DataFrame:
+		"""Compare XGBoost models with and without feature selection on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": FISHTOX_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "xgb",
+		}
+		
+		configuration_fs = shared_configuration | {"feature_selection": True}
+		configuration_no_fs = shared_configuration | {"feature_selection": False}
+		
+		comparison = ModelComparison()
+		
+		result = comparison.compare(
+			configuration_fs,
+			configuration_no_fs,
+			n_repeats=5,
+			comparison_name="FISHTOX_v3a_XGB_FS_vs_No_FS"
+		)
+
+		return result
+
+	@staticmethod
+	def fishtox_rf_hyperparameters_comparison() -> pd.DataFrame:
+		"""Compare random forest models with and without hyperparameter tuning on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": FISHTOX_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "rf",
+		}
+		
+		configuration_no_hp = shared_configuration
+		configuration_hp = shared_configuration | {
+			"hyperparameters": {"hyperparameter_grid": RF_HYPERPARAMETERS}
+		}
+		
+		comparison = ModelComparison()
+		
+		result = comparison.compare(
+			configuration_no_hp,
+			configuration_hp,
+			n_repeats=5,
+			comparison_name="FISHTOX_v3a_RF_hyperparameters_comparison"
+		)
+
+		return result
+
+	@staticmethod
+	def fishtox_xgb_hyperparameters_comparison() -> pd.DataFrame:
+		"""Compare XGBoost models with and without hyperparameter tuning on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": FISHTOX_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"write_to_db": False,
+			"qsar_method": "xgb",
+		}
+		
+		configuration_no_hp = shared_configuration
+		configuration_hp = shared_configuration | {
+			"hyperparameters": {"hyperparameter_grid": XGB_HYPERPARAMETERS}
+		}
+		
+		comparison = ModelComparison()
+		
+		result = comparison.compare(
+			configuration_no_hp,
+			configuration_hp,
+			n_repeats=5,
+			comparison_name="FISHTOX_v3a_XGB_hyperparameters_comparison"
+		)
+
+		return result
+
+	@staticmethod
+	def fishtox_feature_set_comparisons() -> pd.DataFrame:
+		"""Compare random forest models with and without feature selection on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": FISHTOX_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"feature_selection": False,
+			"write_to_db": False,
+			"qsar_method": "rf"
+		}
+
+		configurations = []
+		for descriptor_set in DESCRIPTOR_SETS:
+			configurations.append(shared_configuration | {"descriptor_set_name": DESCRIPTOR_SETS[descriptor_set]})
+
+		comparison = ModelComparison()
+
+		comparisons = pd.DataFrame()
+		for i in range(len(configurations)):
+			for j in range(i + 1, len(configurations)):
+				if i != j:
+					temp = comparison.compare(
+						configurations[i],
+						configurations[j],
+						n_repeats=10,
+						comparison_name=f"FISHTOX_v3a_RF_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}",
+					)
+
+					comparisons = pd.concat([comparisons, temp], ignore_index=True)
+
+		return comparisons
+
+	@staticmethod
+	def fishtox_xgb_feature_set_comparisons() -> pd.DataFrame:
+		"""Compare XGBoost models with and without feature selection on the ECOTOX_2024_12_12_96HR_Fish_LC50_v3a dataset."""
+		shared_configuration: dict[str, object] = {
+			"dataset_name": FISHTOX_DATASET,
+			"ad_measure": AD_MEASURES,
+			"run_AD": True,
+			"feature_selection": False,
+			"write_to_db": False,
+			"qsar_method": "xgb"
+		}
+
+		configurations = []
+		for descriptor_set in DESCRIPTOR_SETS:
+			configurations.append(shared_configuration | {"descriptor_set_name": DESCRIPTOR_SETS[descriptor_set]})
+
+		comparison = ModelComparison()
+
+		comparisons = pd.DataFrame()
+		for i in range(len(configurations)):
+			for j in range(i + 1, len(configurations)):
+				if i != j:
+					temp = comparison.compare(
+						configurations[i],
+						configurations[j],
+						n_repeats=10,
+						comparison_name=f"FISHTOX_v3a_XGB_{list(DESCRIPTOR_SETS.keys())[i]}_vs_{list(DESCRIPTOR_SETS.keys())[j]}",
+					)
+
+					comparisons = pd.concat([comparisons, temp], ignore_index=True)
+
+		return comparisons
+
+# --------------------------------------------------------------------------------------------------------
 
 def summarize_results() -> None:
 	"""Summarize the results of the model comparisons."""
@@ -2238,46 +2880,73 @@ def summarize_results() -> None:
 	summarizer.summarize_results()
 
 
+def summarize_physchem_results() -> None:
+	"""Summarize the results of the model comparisons on the Physchem datasets."""
+	summarizer = ModelComparison()
+	summarizer.summarize_results(
+		filters = {
+			"Dataset": [f"{prop} v1 modeling" for prop in PHYSCHEM_PROPERTIES],
+		},
+		summary_filename = "summary_physchem"
+	)
+
+
 def main():
-	# test_model_comparison()
-	summarize_results()
+	# summarize_results()
+	# summarize_physchem_results()
 
-	# koc_rf_vs_gcm()
-	# koc_rf_vs_xgboost()
-	# koc_rf_vs_knn()
-	# koc_rf_feature_selection_comparison()
-	# koc_rf_hyperparameters_comparison()
-	# koc_rf_feature_set_comparisons()
+	KocComparisons.koc_rf_vs_gcm()
+	KocComparisons.koc_rf_vs_xgboost()
+	KocComparisons.koc_rf_vs_knn()
+	KocComparisons.koc_rf_feature_selection_comparison()
+	KocComparisons.koc_rf_hyperparameters_comparison()
+	KocComparisons.koc_rf_feature_set_comparisons()
+	KocComparisons.koc_xgb_feature_selection_comparison()
+	KocComparisons.koc_xgb_hyperparameters_comparison()
+	KocComparisons.koc_xgb_feature_set_comparisons()
 	
-	# bcf_rf_vs_gcm()
-	# bcf_rf_vs_xgboost()
-	# bcf_rf_vs_knn()
-	# bcf_rf_feature_selection_comparison()
-	# bcf_rf_hyperparameters_comparison()
-	# bcf_feature_set_comparisons()
+	BcfComparisons.bcf_rf_vs_gcm()
+	BcfComparisons.bcf_rf_vs_xgboost()
+	BcfComparisons.bcf_rf_vs_knn()
+	BcfComparisons.bcf_rf_feature_selection_comparison()
+	BcfComparisons.bcf_rf_hyperparameters_comparison()
+	BcfComparisons.bcf_feature_set_comparisons()
+	BcfComparisons.bcf_xgb_feature_selection_comparison()
+	BcfComparisons.bcf_xgb_hyperparameters_comparison()
+	BcfComparisons.bcf_xgb_feature_set_comparisons()
 	
-	# physchem_rf_vs_gcm()
-	# physchem_rf_vs_xgboost()
-	# physchem_rf_vs_knn()
-	physchem_rf_feature_selection_comparison() # TODO: This is taking a long time to run, so skipping for now
-	physchem_rf_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now (finished running for some datasets but not all)
-	physchem_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
+	PhyschemComparisons.physchem_rf_vs_gcm()
+	PhyschemComparisons.physchem_rf_vs_xgboost()
+	PhyschemComparisons.physchem_rf_vs_knn()
+	PhyschemComparisons.physchem_rf_feature_selection_comparison()
+	PhyschemComparisons.physchem_rf_hyperparameters_comparison()
+	PhyschemComparisons.physchem_feature_set_comparisons()
+	PhyschemComparisons.physchem_xgb_feature_selection_comparison() # TODO: This is taking a long time to run, so skipping for now
+	PhyschemComparisons.physchem_xgb_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
+	PhyschemComparisons.physchem_xgb_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
 
-	# rbiodeg_rf_vs_gcm()
-	# rbiodeg_rf_vs_xgboost()
-	# rbiodeg_rf_vs_knn()
-	rbiodeg_rf_feature_selection_comparison() # TODO: This is taking a long time to run, so skipping for now
-	rbiodeg_rf_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
-	rbiodeg_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
+	# RBiodegComparisons.rbiodeg_rf_vs_gcm()
+	# RBiodegComparisons.rbiodeg_rf_vs_xgboost()
+	# RBiodegComparisons.rbiodeg_rf_vs_knn()
+	# RBiodegComparisons.rbiodeg_rf_feature_selection_comparison() # TODO: This is taking a long time to run, so skipping for now
+	# RBiodegComparisons.rbiodeg_rf_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
+	# RBiodegComparisons.rbiodeg_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
+	# RBiodegComparisons.rbiodeg_xgb_feature_selection_comparison() # TODO: This is taking a long time to run, so skipping for now
+	# RBiodegComparisons.rbiodeg_xgb_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
+	# RBiodegComparisons.rbiodeg_xgb_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
 
-	# fishtox_rf_vs_gcm()
-	# fishtox_rf_vs_xgboost()
-	# fishtox_rf_vs_knn()
-	fishtox_rf_feature_selection_comparison() # TODO: This is taking a long time to run, so skipping for now
-	fishtox_rf_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
-	fishtox_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
+	FishtoxComparisons.fishtox_rf_vs_gcm()
+	FishtoxComparisons.fishtox_rf_vs_xgboost()
+	FishtoxComparisons.fishtox_rf_vs_knn()
+	FishtoxComparisons.fishtox_rf_feature_selection_comparison()
+	FishtoxComparisons.fishtox_rf_hyperparameters_comparison()
+	FishtoxComparisons.fishtox_feature_set_comparisons()
+	FishtoxComparisons.fishtox_xgb_feature_selection_comparison() # TODO: This is taking a long time to run, so skipping for now
+	FishtoxComparisons.fishtox_xgb_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
+	FishtoxComparisons.fishtox_xgb_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
 
 	summarize_results()
+	summarize_physchem_results()
 
 
 if __name__ == "__main__":
