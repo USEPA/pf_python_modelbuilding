@@ -14,6 +14,7 @@ from starlette.responses import HTMLResponse, JSONResponse
 
 from model_service_common.config import get_env as _get_env
 from lightgbm.basic import Dataset
+from xgboost.dask import da
 
 RESOLVER_API = _get_env('resolver.url', 'RESOLVER_API', default='http://resolver-api:8600/api/resolver')
 
@@ -657,30 +658,11 @@ def make_experimental_db_response(identifier, report_format="json", dataset_name
             status_code=400,
         )
 
-    # if "DTXCID" in identifier:
-    #     cid=identifier
-    # else:
-    #     try:
-    #         chemicals, code = SearchAPI.call_resolver_get(RESOLVER_API, identifier)
-    #     except Exception as exc:
-    #         logging.exception("Resolver lookup failed for identifier=%s", identifier)
-    #         return _json_response(
-    #             build_error_response(identifier, "resolver_error", "Resolver lookup failed", str(exc)),
-    #             status_code=500,
-    #         )
-    #
-    #     if code != 200 or not chemicals:
-    #         return _json_response(
-    #             build_error_response(identifier, "not_found", f"Could not find {identifier}"),
-    #             status_code=404,
-    #         )
-    #
-    #     cid = (chemicals[0].get("chemical") or {}).get("cid")
-
     try:
         chemicals, code = SearchAPI.call_resolver_get(RESOLVER_API, identifier)
     except Exception as exc:
         logging.exception("Resolver lookup failed for identifier=%s", identifier)
+        # TODO what happends if dtxcid isnt in resolver?
         return _json_response(
             build_error_response(identifier, "resolver_error", "Resolver lookup failed", str(exc)),
             status_code=500,
@@ -699,11 +681,15 @@ def make_experimental_db_response(identifier, report_format="json", dataset_name
 
     chemical=chemicals[0].get("chemical")   
     cid = chemical.get("cid")
-    data = fetch_property_values_grouped_by_chemical(session, [cid], dataset_name)
+    
+    # print("cid",cid)
+    
+    omit_by_dtxcid_dpc = dataset_name is None # sometimes the datapoint contributers will be different chemical with the same qsar smiles (e.g. a salt of the parent)
+    data = fetch_property_values_grouped_by_chemical(session, [cid], dataset_name, omit_by_dtxcid_dpc)
     
     # print(json.dumps(data, indent=4))
     # print(json.dumps(chemical, indent=4))
-    
+    # print(json.dumps(chemicals, indent=4))
 
     report_format = (report_format or "json").lower()
     if report_format not in ("json", "html"):

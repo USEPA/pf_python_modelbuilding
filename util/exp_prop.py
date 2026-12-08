@@ -56,7 +56,7 @@ def build_summary_table(data, prop_units):
         with table(id="propertyTable"):
             with thead():
                 tr(
-                    th("DTXSID"),
+                    th("DTXCID"),
                     *[
                         th(
                             div(prop),
@@ -574,7 +574,9 @@ def fetch_property_values(session, dtxcids, dataset_name=None):
     base_sql = """
         select
             dp.qsar_exp_prop_property_values_id,
-            split_part(dp.qsar_dtxcid, '|', 1) as dtxcid,
+            x.cid as dtxcid, 
+            dpc.dtxcid as dtxcid_dpc, -- the dtxcid for the dpc is sometimes different
+            dpc.dtxsid as dtxsid_dpc,
             p.name_ccd as prop_name,
             'experimental' as prop_type,
             pc.name as prop_category,
@@ -596,6 +598,8 @@ def fetch_property_values(session, dtxcids, dataset_name=None):
             ps2.url as public_source_original_url,
             '2.1.1' as data_version
         from qsar_datasets.data_points dp
+        join lateral unnest(string_to_array(dp.qsar_dtxcid, '|')) as x(cid)
+            on x.cid = any(:dtxcids)
         join qsar_datasets.data_point_contributors dpc
             on dpc.fk_data_point_id = dp.id
         join exp_prop.property_values pv
@@ -618,11 +622,7 @@ def fetch_property_values(session, dtxcids, dataset_name=None):
             on pic.fk_property_category_id = pc.id
     """
 
-    where_clauses = [
-        "keep = true",
-        "split_part(dp.qsar_dtxcid, '|', 1) = any(:dtxcids)"
-    ]
-
+    where_clauses = ["keep = true"]
     params = {"dtxcids": dtxcids}
 
     if dataset_name:
@@ -636,6 +636,9 @@ def fetch_property_values(session, dtxcids, dataset_name=None):
         where_clauses.append("d.id = did.fk_datasets_id")
 
     sql = base_sql + "\nwhere " + "\n  and ".join(where_clauses)
+    
+    # print(sql)
+    
     result = session.execute(text(sql), params)
     return [dict(row._mapping) for row in result]
 
@@ -647,14 +650,25 @@ def is_prop_value_flagged(prop_value_id, pipe_delimited_ids):
     return str(prop_value_id) in ids
 
 
-def fetch_property_values_grouped_by_chemical(session, dtxcids, dataset_name=None):
+def fetch_property_values_grouped_by_chemical(session, dtxcids, dataset_name=None, omit_if_dpc_dtxcid_not_match=False):
+    
     rows = fetch_property_values(session, dtxcids, dataset_name)
+    
+    if omit_if_dpc_dtxcid_not_match:
+        rows = [row for row in rows if row["dtxcid_dpc"] in dtxcids]    
 
     prop_value_ids = list({
         row["prop_value_id"]
         for row in rows
         if row.get("prop_value_id") is not None
     })
+    
+    
+    # for row in rows:
+    #     print(row["dtxcid"])
+    
+    # print(json.dumps(rows,indent=4))
+    
 
     param_map = fetch_parameters_by_property_value_id(session, prop_value_ids)
 
