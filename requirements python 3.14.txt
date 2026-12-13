@@ -1,7 +1,7 @@
 coloredlogs==15.0.1
 connexion[swagger-ui]==3.3.0
 dominate==2.9.1
-epam-indigo==1.36.1
+epam-indigo==1.49.0
 httpx==0.28.1
 matplotlib==3.10.8
 numpy==2.5.1
