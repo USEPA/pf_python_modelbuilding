@@ -88,7 +88,7 @@ XGB_HYPERPARAMETERS = {
 # Dataset Names
 KOC_DATASET = "KOC v2 modeling"
 BCF_DATASET = "exp_prop_BCF_v1_modeling"
-RBIODEG_DATASET = "exp_prop_RBIODEG_301F v4 modeling"
+RBIODEG_DATASET = "exp_prop_RBIODEG_301F v1 modeling"
 FISHTOX_DATASET = "ECOTOX_2024_12_12_96HR_Fish_LC50_v3a modeling"
 
 
@@ -2892,8 +2892,8 @@ def summarize_physchem_results() -> None:
 
 
 def main():
-	# summarize_results()
-	# summarize_physchem_results()
+	summarize_results()
+	summarize_physchem_results()
 
 	KocComparisons.koc_rf_vs_gcm()
 	KocComparisons.koc_rf_vs_xgboost()
@@ -2925,15 +2925,15 @@ def main():
 	PhyschemComparisons.physchem_xgb_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
 	PhyschemComparisons.physchem_xgb_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
 
-	# RBiodegComparisons.rbiodeg_rf_vs_gcm()
-	# RBiodegComparisons.rbiodeg_rf_vs_xgboost()
-	# RBiodegComparisons.rbiodeg_rf_vs_knn()
-	# RBiodegComparisons.rbiodeg_rf_feature_selection_comparison() # TODO: This is taking a long time to run, so skipping for now
-	# RBiodegComparisons.rbiodeg_rf_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
-	# RBiodegComparisons.rbiodeg_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
-	# RBiodegComparisons.rbiodeg_xgb_feature_selection_comparison() # TODO: This is taking a long time to run, so skipping for now
-	# RBiodegComparisons.rbiodeg_xgb_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
-	# RBiodegComparisons.rbiodeg_xgb_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
+	RBiodegComparisons.rbiodeg_rf_vs_gcm()
+	RBiodegComparisons.rbiodeg_rf_vs_xgboost()
+	RBiodegComparisons.rbiodeg_rf_vs_knn()
+	RBiodegComparisons.rbiodeg_rf_feature_selection_comparison() # TODO: This is taking a long time to run, so skipping for now
+	RBiodegComparisons.rbiodeg_rf_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
+	RBiodegComparisons.rbiodeg_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
+	RBiodegComparisons.rbiodeg_xgb_feature_selection_comparison() # TODO: This is taking a long time to run, so skipping for now
+	RBiodegComparisons.rbiodeg_xgb_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
+	RBiodegComparisons.rbiodeg_xgb_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
 
 	FishtoxComparisons.fishtox_rf_vs_gcm()
 	FishtoxComparisons.fishtox_rf_vs_xgboost()
