@@ -21,10 +21,11 @@ import connexion
 from connexion.middleware import MiddlewarePosition
 from connexion.options import SwaggerUIOptions
 from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 from model_service_common.monitoring import install_monitoring
 import util.get_model_file as gmf
+import util.fetch_tester_file as ftf
 from util.model_result_units import LOG_KOC_MODEL_IDS
 from util.helpers import (
     collect_model_details_for_metadata,
@@ -204,9 +205,31 @@ def predictDB(model_id, smiles=None, identifier=None, report_format='json'):
 
 def experimentalDB(identifier, report_format='json'):
     """Gets experimental data from res_qsar postgres db"""
-    return make_experimental_db_response(identifier, report_format) 
-    
+    return make_experimental_db_response(identifier, report_format)
 
+
+def testerPage():
+    """Returns a simple HTML page for testing the webservice"""
+    try:
+        try:
+            raw_bytes = ftf.fetch_tester_file()
+        except FileNotFoundError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        except Exception as e:
+            return JSONResponse({"error": f"Database error: {e}"}, status_code=500)
+        
+        bio = io.BytesIO(raw_bytes)
+        bio.seek(0)
+        
+        return HTMLResponse(content=bio.read().decode('utf-8'), status_code=200)
+
+    except Exception as e:
+        logging.error(f"Error reading tester page: {e}")
+        html_content = "<html><body><h1>Error loading tester page</h1></body></html>"
+
+        return HTMLResponse(content=html_content, status_code=500)
 
 
 if __name__ == '__main__':
