@@ -36,6 +36,7 @@ from model_ws_utilities import get_model_info, call_build_model_with_preselected
 
 from db.project_data_store import ProjectDataUnavailableError
 from db.model_cache import ModelArtifactCacheUnavailableError
+from model_service_common.sentry import capture_model_exception, init_sentry, model_scope
 
 from applicability_domain import applicability_domain_utilities as adu
 
@@ -61,13 +62,15 @@ coloredlogs.install(level=level, milliseconds=True, level_styles=custom_level_st
                     fmt='%(asctime)s - %(name)s - %(levelname)s - %(message)s (%(filename)s:%(lineno)d)')
 
 app = Flask(__name__)
+init_sentry("predictor_models")
 log = logging.getLogger('werkzeug')
 log.setLevel(logging.DEBUG)
 
 
 @app.errorhandler(ProjectDataUnavailableError)
 @app.errorhandler(ModelArtifactCacheUnavailableError)
-def model_storage_unavailable(_error):
+def model_storage_unavailable(error):
+    capture_model_exception(error)
     return jsonify(error="Model storage is temporarily unavailable"), 503
 
 
@@ -530,12 +533,13 @@ def predictDB():
 
     from util.helpers import make_predictdb_response
 
-    response = make_predictdb_response(
-        model_id=model_id,
-        smiles=smiles,
-        identifier=identifier,
-        report_format=report_format
-    )
+    with model_scope(obj.get('model_id', type=int), tag_transaction=True):
+        response = make_predictdb_response(
+            model_id=model_id,
+            smiles=smiles,
+            identifier=identifier,
+            report_format=report_format,
+        )
     return convert_starlette_jsonresponse_to_flask(response)
 
 @app.route('/api/predictor_models/predict_identifier', methods=['POST', 'GET'])
@@ -558,9 +562,10 @@ def predict_identifier():
     
     from util.helpers import make_predictdb_response
 
-    return convert_starlette_jsonresponse_to_flask(make_predictdb_response(
-        model_id=model_id, identifier=identifier, report_format=report_format
-    ))
+    with model_scope(obj.get('model_id', type=int), tag_transaction=True):
+        return convert_starlette_jsonresponse_to_flask(make_predictdb_response(
+            model_id=model_id, identifier=identifier, report_format=report_format
+        ))
 
 
 def _read_text_form_or_file(field_name: str):
@@ -765,13 +770,15 @@ def get_file():
     # Open a session and fetch file data
     try:
         raw_bytes, file_name, mime_type = gmf.fetch_model_file(model_id=model_id, type_id=type_id)
-    except (gmf.ProjectDataUnavailableError, gmf.model_cache.ModelArtifactCacheUnavailableError):
+    except (gmf.ProjectDataUnavailableError, gmf.model_cache.ModelArtifactCacheUnavailableError) as exc:
+        capture_model_exception(exc, model=model_id)
         return jsonify(error="Model storage is temporarily unavailable"), 503
     except FileNotFoundError as e:
         return jsonify(error=str(e)), 404
     except ValueError as e:
         return jsonify(error=str(e)), 400
     except Exception as e:
+        capture_model_exception(e, model=model_id)
         return jsonify(error=f"Database error: {e}"), 500
 
     # New rule: if typeId == 2 then download, else inline

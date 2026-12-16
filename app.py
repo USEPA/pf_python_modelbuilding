@@ -24,6 +24,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse, StreamingResponse
 
 from model_service_common.monitoring import install_monitoring
+from model_service_common.sentry import capture_model_exception, install_connexion_sentry, model_scope
 import util.get_model_file as gmf
 from util.model_result_units import LOG_KOC_MODEL_IDS
 from util.helpers import (
@@ -81,6 +82,7 @@ options = SwaggerUIOptions(spec_path="/api/predictor_models/swagger.yaml",
                            swagger_ui_path="/api/predictor_models/swagger")
 app = connexion.AsyncApp(__name__, swagger_ui_options=options)
 install_monitoring(app, service_name="predictor_models")
+install_connexion_sentry(app, "predictor_models")
 app.add_middleware(
     CORSMiddleware,
     position=MiddlewarePosition.BEFORE_EXCEPTION,
@@ -164,13 +166,15 @@ def get_file(type_id: int = None, model_id: int = None):
 
     try:
         raw_bytes, file_name, mime_type = gmf.fetch_model_file(model_id=model_id, type_id=type_id)
-    except (gmf.model_cache.ModelArtifactCacheUnavailableError, gmf.ProjectDataUnavailableError):
+    except (gmf.model_cache.ModelArtifactCacheUnavailableError, gmf.ProjectDataUnavailableError) as exc:
+        capture_model_exception(exc, model=model_id)
         return JSONResponse({"error": "Model storage is temporarily unavailable"}, status_code=503)
     except FileNotFoundError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     except Exception as e:
+        capture_model_exception(e, model=model_id)
         return JSONResponse({"error": f"Database error: {e}"}, status_code=500)
 
     disposition = "attachment" if type_id == 2 else "inline"
@@ -192,17 +196,20 @@ def get_file(type_id: int = None, model_id: int = None):
 
 def predictDB_POST(body):
     """Automates prediction and AD for batch smiles using model in database"""
-    return make_predictdb_post_response(body)
+    model_id = body.get("model_id") if isinstance(body, dict) else None
+    with model_scope(model_id if type(model_id) is int else None, tag_transaction=True):
+        return make_predictdb_post_response(body)
 
 
 def predictDB(model_id, smiles=None, identifier=None, report_format='json'):
     """Automates prediction and AD for single smiles using model in database"""
-    return make_predictdb_response(
-        model_id=model_id,
-        smiles=smiles,
-        identifier=identifier,
-        report_format=report_format
-    )
+    with model_scope(model_id, tag_transaction=True):
+        return make_predictdb_response(
+            model_id=model_id,
+            smiles=smiles,
+            identifier=identifier,
+            report_format=report_format,
+        )
 
 
 def experimentalDB(identifier, report_format='json'):
