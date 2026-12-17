@@ -208,11 +208,11 @@ def experimentalDB(identifier, report_format='json'):
     return make_experimental_db_response(identifier, report_format)
 
 
-def testerPage():
+def testerPage(file_name="default"):
     """Returns a simple HTML page for testing the webservice"""
     try:
         try:
-            raw_bytes = ftf.fetch_tester_file()
+            raw_bytes = ftf.fetch_tester_file(file_name=file_name)
         except FileNotFoundError as e:
             return JSONResponse({"error": str(e)}, status_code=404)
         except ValueError as e:

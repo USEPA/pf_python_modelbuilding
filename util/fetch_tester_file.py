@@ -17,18 +17,18 @@ coloredlogs.install(level=level, milliseconds=True, level_styles=custom_level_st
                     fmt='%(asctime)s - %(name)s - %(levelname)s - %(message)s (%(filename)s:%(lineno)d)')
 
 
-def fetch_tester_file():
+def fetch_tester_file(file_name="default"):
     """
     Fetch the tester file bytes.
     Returns raw_bytes.
     """
     from util.database_utilities import DatabaseUtilities
 
-    du = DatabaseUtilities("public")  # schema if needed
+    du = DatabaseUtilities("qsar_models")  # schema if needed
     table = "files"
 
     try:
-        row = du.get_row(table=table, file_name="tester_webpage.html")  # Replace with actual file name
+        row = du.get_row(table=table, file_name=file_name)
         if row is None:
             raise FileNotFoundError("No matching file found")
 
