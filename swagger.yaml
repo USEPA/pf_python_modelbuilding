@@ -180,6 +180,13 @@ paths:
           schema:
             type: string
           example: benzene
+        - name: dataset_name
+          in: query
+          required: false
+          description: Optional dataset name to filter results to a single property/dataset
+          schema:
+            type: string
+          example: some_dataset_name
         - name: report_format
           in: query
           required: false
