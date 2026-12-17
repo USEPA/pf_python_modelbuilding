@@ -45,3 +45,18 @@ EXPOSE 8080 9090
 ENV MONITORING_PORT=9090
 
 CMD ["sh", "-c", "export SERVICE_NAME=${SERVICE_NAME:-predictor_models}; export READINESS_URL=${READINESS_URL:-http://127.0.0.1:8080/api/predictor_models/version}; export PROMETHEUS_MULTIPROC_DIR=${PROMETHEUS_MULTIPROC_DIR:-/tmp/prometheus_multiproc}; mkdir -p \"$PROMETHEUS_MULTIPROC_DIR\"; rm -f \"$PROMETHEUS_MULTIPROC_DIR\"/*.db; uvicorn --host ${MONITORING_HOST:-0.0.0.0} --port ${MONITORING_PORT:-9090} model_service_common.monitoring:monitoring_app & exec uvicorn --host 0.0.0.0 --port 8080 app:app"]
+
+# CVE-2026-150246: account-management tools are unused by the fixed runtime.
+# Keep identity files and package inventory; reject unrelated removal cascades.
+RUN set -eu; \
+    removals="$(apt-get -s --allow-remove-essential purge login passwd | awk '/^(Remv|Purg) / {print $2}')"; \
+    for package in $removals; do \
+        case "$package" in login|passwd|adduser|dirmngr|gnupg) ;; *) echo "Unexpected package removal: $package" >&2; exit 1 ;; esac; \
+    done; \
+    apt-get purge -y --allow-remove-essential login passwd; \
+    test -z "$(dpkg --audit)"; \
+    test -s /etc/passwd && test -s /etc/group; \
+    dpkg-query -W base-passwd >/dev/null; \
+    ! dpkg-query -W login >/dev/null 2>&1; \
+    ! dpkg-query -W passwd >/dev/null 2>&1; \
+    test ! -e /usr/bin/passwd && test ! -e /usr/bin/login && test ! -e /bin/login
