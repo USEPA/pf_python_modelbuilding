@@ -219,6 +219,29 @@ paths:
           description: Identifier not found
         '500':
           description: Server error
+  
+  /api/tester:
+    get:
+      summary: Display the tester webpage
+      description: Returns the tester webpage for a given identifier in JSON or HTML format.
+      operationId: app.testerPage
+      parameters:
+        - name: file_name
+          in: query
+          required: false
+          description: The name of the tester webpage to retrieve. If not provided, the default tester webpage will be returned.
+          schema:
+            type: string
+          example: default
+      responses:
+        '200':
+          description: Successful response
+          content:
+            text/html:
+              schema:
+                type: string
+        '500':
+          description: Server error
 
 components:
   schemas:
