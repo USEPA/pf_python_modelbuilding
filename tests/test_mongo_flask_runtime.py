@@ -91,7 +91,7 @@ class MongoFlaskRuntimeTests(unittest.TestCase):
         values = json.loads(response.data)
         np.testing.assert_allclose([row["pred"] for row in values], self.frame.Property, atol=1e-9)
 
-    def test_named_training_upload_prediction_details_and_object_round_trip(self):
+    def test_named_training_prediction_details_and_object_round_trip(self):
         trained = self.client.post("/api/predictor_models/reg/train", data={
             "training_tsv": self.tsv, "prediction_tsv": self.tsv,
             "use_pmml": "false", "scale_features": "false", "model_id": "reg_1",
@@ -100,22 +100,41 @@ class MongoFlaskRuntimeTests(unittest.TestCase):
         self.assertEqual(trained.status_code, 201)
         restored = pickle.loads(trained.data)
         np.testing.assert_allclose(restored.do_predictions(self.frame), self.frame.Property, atol=1e-9)
-        uploaded = self.client.post("/api/predictor_models/initPickle", data={
-            "model_id": "reg_2", "model": (io.BytesIO(trained.data), "model.pkl"),
-        })
-        self.assertEqual(uploaded.status_code, 201)
-        for name in ("reg_1", "reg_2"):
-            self.assert_predictions(self.client.post("/api/predictor_models/predict", data={
-                "model_id": name, "prediction_tsv": self.tsv,
-            }))
-            self.assertEqual(self.client.get(f"/api/predictor_models/{name}").status_code, 200)
-            artifact = self.client.get(f"/api/predictor_models/{name}/object")
-            self.assertEqual(artifact.status_code, 200)
-            self.assertEqual(artifact.mimetype, "application/octet-stream")
-            self.assertIn("attachment", artifact.headers["Content-Disposition"])
-            estimator = pickle.loads(artifact.data)
-            np.testing.assert_allclose(estimator.predict(self.frame[["x", "z"]]), self.frame.Property, atol=1e-9)
+        self.assert_predictions(self.client.post("/api/predictor_models/predict", data={
+            "model_id": "reg_1", "prediction_tsv": self.tsv,
+        }))
+        self.assertEqual(self.client.get("/api/predictor_models/reg_1").status_code, 200)
+        artifact = self.client.get("/api/predictor_models/reg_1/object")
+        self.assertEqual(artifact.status_code, 200)
+        self.assertEqual(artifact.mimetype, "application/octet-stream")
+        self.assertIn("attachment", artifact.headers["Content-Disposition"])
+        estimator = pickle.loads(artifact.data)
+        np.testing.assert_allclose(estimator.predict(self.frame[["x", "z"]]), self.frame.Property, atol=1e-9)
         self.assertEqual(self.repositories, [])
+
+    def test_pickle_upload_is_rejected_without_deserialization(self):
+        with patch.object(web.pickle, "loads", side_effect=AssertionError("Upload was deserialized")) as load:
+            response = self.client.post("/api/predictor_models/initPickle", data={
+                "model_id": "upload", "model": (io.BytesIO(b"test upload"), "model.pkl"),
+            })
+        self.assertEqual(response.status_code, 410)
+        self.assertEqual(response.get_json(), {"error": "Python pickle uploads are disabled."})
+        self.assertNotIn("upload", models)
+        load.assert_not_called()
+
+    def test_model_file_errors_do_not_return_storage_details(self):
+        cases = (
+            (FileNotFoundError, 404, "Model file not found"),
+            (ValueError, 400, "Invalid model file request"),
+            (RuntimeError, 500, "Could not retrieve model file"),
+        )
+        for failure, status, message in cases:
+            with self.subTest(failure=failure), patch.object(
+                web.gmf, "fetch_model_file", side_effect=failure("private storage details")
+            ):
+                response = self.client.get("/api/predictor_models/model/file/?type_id=2&model_id=1")
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.get_json(), {"error": message})
 
     def test_training_without_optional_registry_id_returns_a_working_model(self):
         response = self.client.post("/api/predictor_models/reg/train", data={

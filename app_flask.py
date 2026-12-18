@@ -711,44 +711,8 @@ def initPMML():
 
 @app.route('/api/predictor_models/initPickle', methods=['POST'])
 def initPickle():
-    """Loads a model and stores it under the provided number"""
-    print('enter initPickle')
-
-    form_obj = request.form
-    # print('form_obj',form_obj)
-    files_obj = request.files  # Retrieves the files attached to the request
-
-    model_id = form_obj.get('model_id')  # Retrieves the model number to use for persistent storage
-
-    # Can't store a model unless number is specified
-    if model_id is None:
-        abort(400, 'missing model id')
-
-    # Retrieves the model file from the request files
-    model_file = files_obj['model']
-
-    # print (files_obj)
-
-    if model_file is not None:
-
-        print('have model file, type = ', type(model_file))
-
-        # print('is_categorical', is_categorical)
-        model = pickle.loads(model_file.read())
-
-        if not hasattr(model, "is_binary"):
-            print('model.is_binary is none, setting to false')
-            model.is_binary = False
-
-        # Stores model under provided number
-        models[model_id] = model
-
-        print('After init model_description =', model.get_model_description())
-        return model.get_model_description(), 201
-
-    else:
-        # Can't store a model if none provided
-        abort(400, 'missing model bytes')
+    """Reject uploaded Python model objects before reading the request body."""
+    return jsonify(error="Python pickle uploads are disabled."), 410
 
 
 @app.get(pc.URL_LOCAL_FILE_API)
@@ -773,13 +737,14 @@ def get_file():
     except (gmf.ProjectDataUnavailableError, gmf.model_cache.ModelArtifactCacheUnavailableError) as exc:
         capture_model_exception(exc, model=model_id)
         return jsonify(error="Model storage is temporarily unavailable"), 503
-    except FileNotFoundError as e:
-        return jsonify(error=str(e)), 404
-    except ValueError as e:
-        return jsonify(error=str(e)), 400
-    except Exception as e:
-        capture_model_exception(e, model=model_id)
-        return jsonify(error=f"Database error: {e}"), 500
+    except FileNotFoundError:
+        return jsonify(error="Model file not found"), 404
+    except ValueError:
+        return jsonify(error="Invalid model file request"), 400
+    except Exception as exc:
+        capture_model_exception(exc, model=model_id)
+        app.logger.exception("Could not retrieve model file")
+        return jsonify(error="Could not retrieve model file"), 500
 
     # New rule: if typeId == 2 then download, else inline
     as_attachment = (type_id == 2)
