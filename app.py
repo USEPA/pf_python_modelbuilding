@@ -169,13 +169,13 @@ def get_file(type_id: int = None, model_id: int = None):
     except (gmf.model_cache.ModelArtifactCacheUnavailableError, gmf.ProjectDataUnavailableError) as exc:
         capture_model_exception(exc, model=model_id)
         return JSONResponse({"error": "Model storage is temporarily unavailable"}, status_code=503)
-    except FileNotFoundError as e:
-        return JSONResponse({"error": str(e)}, status_code=404)
-    except ValueError as e:
-        return JSONResponse({"error": str(e)}, status_code=400)
-    except Exception as e:
-        capture_model_exception(e, model=model_id)
-        return JSONResponse({"error": f"Database error: {e}"}, status_code=500)
+    except FileNotFoundError:
+        return JSONResponse({"error": "Model file not found"}, status_code=404)
+    except ValueError:
+        return JSONResponse({"error": "Invalid model file request"}, status_code=400)
+    except Exception as exc:
+        capture_model_exception(exc, model=model_id)
+        return JSONResponse({"error": "Could not retrieve model file"}, status_code=500)
 
     disposition = "attachment" if type_id == 2 else "inline"
 
