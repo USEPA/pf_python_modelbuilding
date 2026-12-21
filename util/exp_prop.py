@@ -581,7 +581,7 @@ def fetch_property_values(session, dtxcids, dataset_name=None):
 # Following qsar gets the records where the : 
 
     base_sql = """
-        select
+        select distinct
             dp.qsar_exp_prop_property_values_id,
             x.cid as dtxcid, 
             dpc.dtxcid as dtxcid_dpc, -- the dtxcid for the dpc is sometimes different
@@ -722,7 +722,9 @@ def fetch_property_values_grouped_by_chemical(session, dtxcids, dataset_name=Non
                 r["prop_value"] for r in records
                 if isinstance(r.get("prop_value"), (int, float))
             ]
-            med = median(numeric_values) if numeric_values else None
+
+            # TODO make a better method that handles the median based on the units (might need geometric median or handle binary differently)
+            med = median(numeric_values) if numeric_values else None 
             prop_unit = records[0].get("prop_unit") if records else None
 
             chemicals[dtxcid]["properties"][prop_name] = {
@@ -809,7 +811,7 @@ def write_results_to_html(data, write_to_file=True, dataset_name=None,
 
                 build_records_table_html(records, first_prop_name, prop_unit, first_dtxsid)
         else:
-            h2("Chemical Properties by DTXSID")
+            h2("Experimental data")
             p("Click a property value to view the underlying records.")
 
             prop_units = {}

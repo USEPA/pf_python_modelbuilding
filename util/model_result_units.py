@@ -7,9 +7,8 @@ from typing import Any
 from util import predict_constants as pc
 
 
-LOG_KOC_MODEL_IDS = (1754, 1756, 1757, 1758, 1763)
+LOG_KOC_MODEL_IDS = (1754, 1756, 1757, 1758, 1763, 1961)
 LOG_KOC_PROPERTY_NAMES = frozenset({pc.KOC, pc.LOG_KOC})
-
 
 def _is_known_log_koc_model(model_id: Any) -> bool:
     try:
