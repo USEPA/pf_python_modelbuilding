@@ -147,6 +147,7 @@ def get_metadata():
     return _metadata
 
 
+
 def get_file(type_id: int = None, model_id: int = None):
     if type_id is None or model_id is None:
         return JSONResponse(
@@ -173,21 +174,18 @@ def get_file(type_id: int = None, model_id: int = None):
         return JSONResponse({"error": f"Database error: {e}"}, status_code=500)
 
     disposition = "attachment" if type_id == 2 else "inline"
-
-    bio = io.BytesIO(raw_bytes)
-    bio.seek(0)
-
+    
     headers = {
         "Content-Disposition": f'{disposition}; filename="{file_name}"',
         "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff", #With nosniff, the browser must respect the given MIME type.
     }
 
     return StreamingResponse(
-        bio,
-        media_type=mime_type or "application/octet-stream",
+        io.BytesIO(raw_bytes),
+        media_type=mime_type,
         headers=headers,
     )
-
 
 def predictDB_POST(body):
     """Automates prediction and AD for batch smiles using model in database"""
