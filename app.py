@@ -26,7 +26,6 @@ from starlette.responses import JSONResponse, StreamingResponse
 from model_service_common.monitoring import install_monitoring
 from model_service_common.sentry import capture_model_exception, install_connexion_sentry, model_scope
 import util.get_model_file as gmf
-from util.model_result_units import LOG_KOC_MODEL_IDS
 from util.helpers import (
     collect_model_details_for_metadata,
     make_predictdb_post_response,
@@ -111,7 +110,7 @@ def get_version():
 
 METADATA_MODEL_BUILD_YEARS = {
     **dict.fromkeys(range(1065, 1071), 2024),
-    **dict.fromkeys(LOG_KOC_MODEL_IDS, 2026),
+    **dict.fromkeys((1754, 1756, 1757, 1758, 1763), 2026),
 }
 METADATA_MODEL_IDS = tuple(METADATA_MODEL_BUILD_YEARS)
 

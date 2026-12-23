@@ -82,17 +82,19 @@ class CachedPredictionUnitRepairTests(unittest.TestCase):
         repaired,_=enrich_prediction_report(value,metadata)
         self.assertIsNone(repaired['modelResults']['predictionValueUnitsDisplay'])
 
-    def test_koc_log_display_and_linear_prediction_are_filled_independently(self):
+    def test_koc_standard_display_is_repaired_from_model_values(self):
         value=partial();metadata={**details(),'modelId':1754,'propertyName':pc.KOC,
                                 'unitsModel':pc.LOG_L_KG,'unitsDisplay':pc.LOG_L_KG}
         value['modelResults'].update(predictionValueUnitsModel=2,experimentalValueUnitsModel=0,
                                     unitsModel=pc.LOG_L_KG,unitsDisplay=pc.LOG_L_KG)
         repaired,_=enrich_prediction_report(value,metadata);result=repaired['modelResults']
-        self.assertEqual(result['predictionValueUnitsDisplay'],2)
-        self.assertEqual(result['predictionValueUnitsLinear'],100)
-        self.assertEqual(result['experimentalValueUnitsDisplay'],0)
-        self.assertEqual(result['experimentalValueUnitsLinear'],1)
-        self.assertEqual(result['unitsLinear'],pc.L_KG)
+        self.assertEqual(result['predictionValueUnitsModel'],2)
+        self.assertEqual(result['predictionValueUnitsDisplay'],100)
+        self.assertEqual(result['experimentalValueUnitsModel'],0)
+        self.assertEqual(result['experimentalValueUnitsDisplay'],1)
+        self.assertEqual(result['unitsDisplay'],pc.L_KG)
+        for field in ('predictionValueUnitsLinear','experimentalValueUnitsLinear','unitsLinear'):
+            self.assertNotIn(field,result)
 
     def test_nonfinite_conversion_and_metadata_conflicts_are_not_successful_repairs(self):
         for raw in (float('inf'),float('nan'),True,'0.805'):

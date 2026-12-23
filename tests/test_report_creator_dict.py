@@ -4,6 +4,8 @@ from unittest import TestCase
 from dominate import document
 
 from report_creator_dict import ReportCreator
+from util import predict_constants as pc
+from util.report_cache_enrichment import enrich_prediction_report
 
 
 class TestReportCreatorDict(TestCase):
@@ -64,6 +66,22 @@ class TestReportCreatorDict(TestCase):
                 self.assertIn("Training (80%, n=80)", html)
                 self.assertIn("5-fold CV (80%, n=80)", html)
                 self.assertIn("Test (20%, n=20)", html)
+
+    def test_log_koc_report_renders_both_model_and_linear_display_values(self):
+        report = self._cached_report()
+        report["modelDetails"].update(propertyName=pc.KOC, unitsModel=pc.LOG_L_KG,
+                                      unitsDisplay=pc.LOG_L_KG)
+        report["modelResults"].update(
+            unitsModel=pc.LOG_L_KG, unitsDisplay=pc.LOG_L_KG,
+            experimentalValueUnitsModel=0.20, experimentalValueUnitsDisplay=0.20,
+            experimentalValueSet="Training",
+            predictionValueUnitsModel=0.42, predictionValueUnitsDisplay=0.42,
+        )
+        repaired, _ = enrich_prediction_report(report, report["modelDetails"])
+        html = ReportCreator().create_html_report_from_json(json.dumps(repaired))
+
+        self.assertRegex(html, r"0\.200 log10\(L/kg\)\s*=\s*1\.585 L/kg")
+        self.assertRegex(html, r"0\.420 log10\(L/kg\)\s*=\s*2\.630 L/kg")
 
     def test_main_format_binary_cached_report_with_neighbors_renders_unknown_binary_metrics(self):
         report = self._cached_report(is_binary=True)
