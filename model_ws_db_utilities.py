@@ -79,7 +79,10 @@ fk_dsstox_snapshot_id = 1  # DSSTOX Snapshot 04/23 (Physchem models were created
 # Following records are cids in the physchem models that didnt make it into the dsstox_records table for fk_dsstox_snapshot_id = 1 (dsstox changed slightly) 
 # Following was created by models/db_utilities/dsstox_db_utilities.findMissingDsstoxRecordsInPhyschemModelDatasets()
 
-dict_missing_dsstox_records=_load_missing_dsstox_records_from_resources()
+# dict_missing_dsstox_records=_load_missing_dsstox_records_from_resources()
+
+dict_missing_dsstox_records = None
+
 
 # dict_missing_dsstox_records = {    
 #                # "DTXCID001783033": {"smiles": "[H][C@]12[C@@H](Cl)[C@H](Cl)[C@](C(Cl)Cl)([C@@H](Cl)[C@@H]1Cl)C2(C)C(Cl)Cl"},#has no matching sid in dsstox
@@ -113,6 +116,16 @@ _session_factory = None
 _sqlalchemy_text = None
 SQLAlchemyError = Exception
 
+
+def _get_missing_dsstox_records():
+    global dict_missing_dsstox_records
+    if dict_missing_dsstox_records is None:
+        try:
+            dict_missing_dsstox_records = _load_missing_dsstox_records_from_resources()
+        except Exception:
+            logging.exception("Failed to load missing DSSTOX fallback records")
+            dict_missing_dsstox_records = {}
+    return dict_missing_dsstox_records
 
 def _load_sqlalchemy_error_type():
     global SQLAlchemyError
@@ -794,6 +807,9 @@ class ModelInitializer:
 
             # Convert result to DataFrame
             df = pd.DataFrame(result.fetchall(), columns=result.keys())
+                        
+            dict_missing_dsstox_records = _get_missing_dsstox_records()
+            # print("dict_missing_dsstox_records\n",json.dumps(dict_missing_dsstox_records, indent=4))
 
             for row_index, row in df[df["sid"].isnull()].iterrows():
                 identifier = row.get("cid")

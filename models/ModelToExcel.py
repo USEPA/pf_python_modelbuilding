@@ -781,9 +781,16 @@ class ChartBuilder:
                     "y":0.10,
                     "width":0.84,
                     "height":0.80}})
+        # chart.set_legend({
+        #         "overlay":True,
+        #         "layout":{"x":0.7, "y":0.75, "width":0.25, "height":0.1}})
+        
         chart.set_legend({
-                "overlay":True,
-                "layout":{"x":0.7, "y":0.75, "width":0.25, "height":0.1}})
+            "overlay": True,
+            "layout": {
+                "x": 0.6, "y": 0.70, "width": 0.35, "height": 0.12
+            }
+        })
         
         if sheet_name == sheet_name_plot:
             chart_start_col = len(df.columns)
@@ -4648,18 +4655,22 @@ def create_pfas_update_1754():
     update_excel_summaries(username, model_ids, upload_to_db, excel_arguments=excel_arguments, unique_identifier=unique_identifier)
 
 
-def create_pfas_update_bcf():
+def create_pfas_update():
+        
     upload_to_db = False
     username = "weston.murdock"
-    model_ids = [
-        2112,
-        2113,
-        2114,
-        2115,
-        2116,
-        2117,
-        2118
-    ]
+    # model_ids = [
+    #     2112,
+    #     2113,
+    #     2114,
+    #     2115,
+    #     2116,
+    #     2117,
+    #     2118
+    # ]
+    
+    model_ids=[1754, 1961] # Koc models
+    
     unique_identifier = "_pfas_update"
 
     pfas_chemical_list_tsv = os.path.join(PROJECT_ROOT, "resources", "pfas_chemical_list.txt")
@@ -4694,7 +4705,7 @@ def main():
     # update_excel_summaries(username='tmarti02', [1754], upload_to_db=False)
     # update_models_in_db()
     # create_pfas_update_1754()
-    create_pfas_update_bcf()
+    create_pfas_update()
     
     # local_example()
     # test_model_details_pv()

@@ -14,7 +14,7 @@ import pandas as pd
 from pathlib import Path
 
 from model_ws_utilities import call_do_predictions_from_df
-from StatsCalculator import calculate_binary_statistics, calculate_continuous_statistics
+from StatsCalculator import calculate_binary_statistics, calculate_continuous_statistics, calculate_ternary_statistics_sklearn
 
 from models.case_studies.run_model_building_db import (
     run_dataset,
@@ -380,40 +380,85 @@ def _combine_test_external_fragrance_predictions(dataset_name, subset, append_to
 
 
 
-def _recalc_stats(session, dataset_name, subset, append_to_models_folder, dataset_to_exclude):
+def _recalc_stats(session, dataset_name, subset, append_to_models_folder, dataset_to_exclude, num_classes=2):
     
     folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / subset
 
-    smiles_to_exclude = _get_smiles_for_training_set(session, dataset_to_exclude)
-    exclude_set = set(smiles_to_exclude["canon_qsar_smiles"].dropna())
+    if dataset_to_exclude is not None:
+        smiles_to_exclude = _get_smiles_for_training_set(session, dataset_to_exclude)
+        exclude_set = set(smiles_to_exclude["canon_qsar_smiles"].dropna())
     
     file_path_rifm = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / subset / "RIFM test set predictions.tsv"
 
     if file_path_rifm.exists():
         df_test_set_rifm = pd.read_csv(file_path_rifm, sep="\t")
-        df_test_set_rifm = df_test_set_rifm[~df_test_set_rifm["id"].isin(exclude_set)]
+        
+        if dataset_to_exclude is not None:
+            df_test_set_rifm = df_test_set_rifm[~df_test_set_rifm["id"].isin(exclude_set)]
         # print('df_test_set_rifm',df_test_set_rifm)
 
+    
+    # print(df_test_set_rifm)
+    
+    if num_classes==2:
+        test_stats = calculate_binary_statistics(df_test_set_rifm, 0.5, "_Test")
+    elif num_classes==3:
+        test_stats = calculate_ternary_statistics_sklearn(df_test_set_rifm, "_Test")
+    
+    test_stats["N"] = df_test_set_rifm.shape[0]
+    
+    
+    filePathOutJson = os.path.join(folder, "RIFM test set statistics.json")
+    with open(filePathOutJson, "w", encoding="utf-8") as f:
+        json.dump(test_stats, f, indent=4)
+
+    
+    print("test_stats","\n",json.dumps(test_stats, indent=4))
+    
     file_path_external = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / subset / "external set predictions.tsv"
 
     if file_path_external.exists():
         df_external = pd.read_csv(file_path_external, sep="\t")
-        df_external = df_external[~df_external["id"].isin(exclude_set)]
+        
+        if dataset_to_exclude is not None:
+            df_external = df_external[~df_external["id"].isin(exclude_set)]
         # print('df_test_set_external',df_test_set_external)
 
-    external_stats = calculate_binary_statistics(df_external, 0.5, "_Test")
+    
+    if num_classes==2:
+        external_stats = calculate_binary_statistics(df_external, 0.5, "_Test")
+    elif num_classes==3:
+        external_stats = calculate_ternary_statistics_sklearn(df_external, "_Test")
     external_stats["N"] = df_external.shape[0]
-
-    filePathOutJson = os.path.join(folder, f"external set statistics exclude {dataset_to_exclude}.json")    
+    
+    filePathOutJson = os.path.join(folder, "external set statistics.json")
     with open(filePathOutJson, "w", encoding="utf-8") as f:
         json.dump(external_stats, f, indent=4)
+
+    print("external_stats","\n",json.dumps(external_stats, indent=4))
+
+
+    # if dataset_to_exclude is None:
+    #     filePathOutJson = os.path.join(folder, f"external set statistics2.json")
+    # else:
+    #     filePathOutJson = os.path.join(folder, f"external set statistics exclude {dataset_to_exclude}.json")    
+    #
+    # with open(filePathOutJson, "w", encoding="utf-8") as f:
+    #     json.dump(external_stats, f, indent=4)
     
     df_both = pd.concat([df_test_set_rifm, df_external], ignore_index=True).drop_duplicates(subset=["id"])    
     # print(df_both)
     
-    both_stats = calculate_binary_statistics(df_both, 0.5, "_Test")
+    if num_classes==2:
+        both_stats = calculate_binary_statistics(df_both, 0.5, "_Test")
+    elif num_classes==3:
+        both_stats = calculate_ternary_statistics_sklearn(df_both, "_Test")
+
     both_stats["N"] = df_both.shape[0]
-    filePathOutJson = os.path.join(folder, f"test and external sets statistics2.json")    
+    
+    print("both_stats","\n",json.dumps(both_stats, indent=4))
+    
+    filePathOutJson = os.path.join(folder, "test and external sets statistics.json")
     with open(filePathOutJson, "w", encoding="utf-8") as f:
         json.dump(both_stats, f, indent=4)
 
@@ -923,12 +968,21 @@ def _calc_multiclass_stats(y_true, y_pred):
     }])
     print(metrics_df)
 
-def _generate_multiclass_predictions_from_two_binary_models(dataset_name_meets_10_day_window):
+def _generate_multiclass_predictions_from_two_binary_models():
     append_to_models_folder = "_v3.0"
     subset = "rf_WebTEST-default_fs=False"
 
-    dataset_name_60_percent_biodeg = "exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG"
-    dataset_name_multiclass = "exp_prop_RBIODEG_Multiclass_RIFM_2026_08_12_CHEMREG"
+    # dataset_name_60_percent_biodeg = "exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG"
+    # dataset_name_meets_10_day_window ="exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG"
+    # dataset_name_multiclass = "exp_prop_RBIODEG_Multiclass_RIFM_2026_08_12_CHEMREG"
+
+    dataset_name_60_percent_biodeg = "exp_prop_RBIODEG_301F v1 modeling"
+    dataset_name_meets_10_day_window ="exp_prop_RBIODEG_10_day_301F v1 modeling"
+    dataset_name_multiclass = "exp_prop_RBIODEG_multiclass_301F v1 modeling"
+
+    _combine_test_external_fragrance_predictions(dataset_name_60_percent_biodeg, subset, append_to_models_folder)
+    _combine_test_external_fragrance_predictions(dataset_name_meets_10_day_window, subset, append_to_models_folder)
+    _combine_test_external_fragrance_predictions( dataset_name_multiclass, subset, append_to_models_folder)
 
     id_col = "id"
     pred_col = "pred"
@@ -940,6 +994,11 @@ def _generate_multiclass_predictions_from_two_binary_models(dataset_name_meets_1
 
     path_60 = folder_60 / "combined fragrance predictions.tsv"
     path_10 = folder_10 / "combined fragrance predictions.tsv"
+    
+    if dataset_name_meets_10_day_window =='exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG':
+        path_10 = folder_10 / "combined fragrance predictions2.tsv"
+    
+    
     path_multiclass = folder_multiclass / "combined fragrance predictions.tsv"
 
     df_60 = pd.read_csv(path_60, sep="\t")
@@ -1045,28 +1104,21 @@ def _generate_stats_for_multiclass_model():
 
 
     return df_multiclass_exp
-
-def _get_multiclass_results_for_different_10_day_sets():
-    
-    # dataset_names = ['exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG','exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG']
-    dataset_names = ['exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG']
-    for dataset_name in dataset_names:
-        print("\n", dataset_name)       
-        _generate_multiclass_predictions_from_two_binary_models(dataset_name)
     
 
 
 if __name__ == '__main__':
     # _determine_when_10_day_model_conflicts()
     
-    # append_to_models_folder="_v3.0"
-    # subset = "rf_WebTEST-default_fs=False" 
-    # dataset_names = ['exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG','exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG','exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG','exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG_resplit','exp_prop_RBIODEG_Multiclass_RIFM_2026_08_12_CHEMREG']
+    append_to_models_folder="_v3.0"
+    subset = "rf_WebTEST-default_fs=False" 
+    # dataset_names = ['exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG','exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG','exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG','exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG_resplit','exp_prop_RBIODEG_Multiclass_RIFM_2026_08_12_CHEMREG']    
+    # dataset_names = ['exp_prop_RBIODEG_301F v2 modeling']
     # for dataset_name in dataset_names:    
     #     _combine_test_external_fragrance_predictions(dataset_name, subset, append_to_models_folder)
+
     
+    _generate_multiclass_predictions_from_two_binary_models()
     
-    
-    _get_multiclass_results_for_different_10_day_sets()
-    _generate_stats_for_multiclass_model()    
+    # _generate_stats_for_multiclass_model()    
     

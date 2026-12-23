@@ -1486,8 +1486,7 @@ if __name__ == '__main__':
     # run_deletes()
                           
                                                     
-    dataset_name = 'exp_prop_RBIODEG_301F v2 modeling'
+    dataset_name = 'exp_prop_RBIODEG_301F v1 modeling'
     dataset_name2 = 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG'
     external_set_path = r"C:\Users\tmarti02\OneDrive - Environmental Protection Agency (EPA)\0 java\0 model_management\ghs-data-gathering\data\experimental\RIFM_2026_08_12\excel files\SMILES_OECD 301F_RASD_NON CBI_v2_RBIODEG.tsv"
-    
     create_splittings(dataset_name, datasetName2=dataset_name2, external_set_tsv_path=external_set_path)

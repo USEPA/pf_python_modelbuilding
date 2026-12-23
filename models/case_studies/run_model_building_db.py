@@ -1036,7 +1036,7 @@ class ModelBuilder:
     
         if is_binary and num_categories==2:
             
-            print(df_predictions_all)
+            # print(df_predictions_all)
             
             cv_stats = calculate_binary_statistics_sklearn(
                 df_predictions_all, 0.5, "_CV_Training"
@@ -2483,7 +2483,7 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
         dataset_info = du.get_dataset_details(session, dataset_name)
         dsstox_mapping_strategy = json.loads(dataset_info["dsstox_mapping_strategy"])
         
-        print("dsstox_mapping_strategy",json.dumps(dsstox_mapping_strategy,indent=4))
+        # print("dsstox_mapping_strategy",json.dumps(dsstox_mapping_strategy,indent=4))
         
         
         model.qsarReadyRuleSet = dsstox_mapping_strategy.get("qsarReadyRuleSet", "qsar-ready")

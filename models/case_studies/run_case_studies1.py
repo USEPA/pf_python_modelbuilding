@@ -22,7 +22,6 @@ from dotenv import load_dotenv
 load_dotenv("../../personal.env")
 PROJECT_ROOT = os.getenv("PROJECT_ROOT")
 
-
 from models.case_studies.case_study_utilities import (
     _fetch_set_qsar_smiles,
     _get_smiles_for_training_set,
@@ -390,14 +389,20 @@ def run_fish_tox_2():
 def run_biodeg_rifm():
     
     # dataset_name = 'exp_prop_RBIODEG_RIFM_CHEMREG' # old one from january 26
-    # dataset_name = 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG'  # RBIODEG no 10 day window
-    # dataset_name = 'exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG' # RBIODEG with 10 day window
-    dataset_name = 'exp_prop_RBIODEG_Multiclass_RIFM_2026_08_12_CHEMREG'
-    # dataset_name = 'exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG'
-    # dataset_name = 'exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG_resplit'
+    # # dataset_name = 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG'  # RBIODEG no 10 day window
+    # # dataset_name = 'exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG' # RBIODEG with 10 day window
+    # dataset_name = 'exp_prop_RBIODEG_Multiclass_RIFM_2026_08_12_CHEMREG'
+    #
+    # # dataset_name = 'exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG'
+    # # dataset_name = 'exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG_resplit'
     
-    # write_to_db = True
-    write_to_db = False
+    # dataset_name = 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG_2'  # RBIODEG no 10 day window
+    # dataset_name = 'exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG_2'
+    dataset_name = 'exp_prop_RBIODEG_Multiclass_RIFM_2026_08_12_CHEMREG_2'
+    
+    
+    write_to_db = True
+    # write_to_db = False
     
     unique_identifier = None
     descriptor_set_name = "WebTEST-default"
@@ -412,22 +417,20 @@ def run_biodeg_rifm():
     else:
         ad_measure_model = [pc.Applicability_Domain_TEST_Embedding_Euclidean]
     
-    # append_to_models_folder = ""
+    # append_to_models_folder = "_bob"
     append_to_models_folder = "_v3.0"
     # append_to_models_folder = "_0.001"
     # append_to_models_folder="_test"
 
     descriptor_service = descriptor_set_name.replace("-default", "").lower()
-    if dataset_name == 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG': 
+    if dataset_name == 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG' or dataset_name == 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG_2': 
         tsv_file_name = f"SMILES_OECD 301F_RASD_NON CBI_v2_RBIODEG_{descriptor_service}.tsv"            
-    elif dataset_name == 'exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG':
+    elif dataset_name == 'exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG' or dataset_name == 'exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG_2':
         tsv_file_name = f"SMILES_OECD 301F_RASD_NON CBI_v2_RBIODEG_10_day_{descriptor_service}.tsv"
     elif dataset_name == 'exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG' or dataset_name == 'exp_prop_RBIODEG_10_day2_RIFM_2026_08_12_CHEMREG_resplit':
         tsv_file_name = f"SMILES_OECD 301F_RASD_NON CBI_v2_RBIODEG_10_day2_{descriptor_service}.tsv"
-
-    elif dataset_name == 'exp_prop_RBIODEG_Multiclass_RIFM_2026_08_12_CHEMREG':
+    elif dataset_name == 'exp_prop_RBIODEG_Multiclass_RIFM_2026_08_12_CHEMREG' or dataset_name == 'exp_prop_RBIODEG_Multiclass_RIFM_2026_08_12_CHEMREG_2':
         tsv_file_name = f"SMILES_OECD 301F_RASD_NON CBI_v2_RBIODEG_multiclass_{descriptor_service}.tsv"
-    
     else:
         print(f"handle external set name for dataset={dataset_name}")
         return
@@ -443,18 +446,18 @@ def run_biodeg_rifm():
     # df_smiles_subset = _fetch_set_qsar_smiles(session, dataset_name_subset, 1)
     # print(df_smiles_subset)
     
-    if descriptor_set_name == "WebTEST-default" and "Multiclass" not in dataset_name:
-        model=run_dataset(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False, 
-                    ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)  # OK
-        folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
-        test_stats = _run_test_set(df_external,model, folder)    
-        _summarize_fragrance_results_as_excel(session, folder, dataset_name)
+    # if descriptor_set_name == "WebTEST-default" and "Multiclass" not in dataset_name:
+    #     model=run_dataset(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False, 
+    #                 ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)  # OK
+    #     folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
+    #     test_stats = _run_test_set(df_external,model, folder)    
+    #     _summarize_fragrance_results_as_excel(session, folder, dataset_name)
 
     # print('gcm',test_stats)
     
-    for method in ['rf', 'xgb']:        
+    # for method in ['rf', 'xgb']:        
     # for method in ['xgb']:
-    # for method in ['rf']:
+    for method in ['rf']:
         model=run_dataset(dataset_name=dataset_name, qsar_method=method, feature_selection=False, descriptor_set_name=descriptor_set_name,
                     ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)  # OK
     
@@ -483,11 +486,11 @@ def run_biodeg_rifm():
     #     _summarize_fragrance_results_as_excel(session, folder, dataset_name)
     
     
-    # df_stats, _ = Results.summarize_model_stats(dataset_name, append_to_models_folder=append_to_models_folder, includeAD=True)
-    # df_stats_fragrance=_summarize_fragrance_results(dataset_name, append_to_models_folder)
-    # folder = os.path.join(PROJECT_ROOT, "data", "models" + append_to_models_folder, dataset_name)
-    # excel_path_merged= os.path.join(folder, "model_stats_all.xlsx")
-    # _saveMergedStats(df_stats, df_stats_fragrance, excel_path_merged)
+    df_stats, _ = Results.summarize_model_stats(dataset_name, append_to_models_folder=append_to_models_folder, includeAD=True)
+    df_stats_fragrance=_summarize_fragrance_results(dataset_name, append_to_models_folder)
+    folder = os.path.join(PROJECT_ROOT, "data", "models" + append_to_models_folder, dataset_name)
+    excel_path_merged= os.path.join(folder, "model_stats_all.xlsx")
+    _saveMergedStats(df_stats, df_stats_fragrance, excel_path_merged)
     
     # following is deprecated since run_test_set makes needed results files:
     # _calculate_fragrance_stats(dataset_name, append_to_models_folder, 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG')
@@ -654,8 +657,15 @@ def run_other_test_set(model, dataset_name_other):
 
 def run_biodeg_301F():
     
-    dataset_name = 'exp_prop_RBIODEG_301F v2 modeling'  # automapped one
-
+    # dataset_name = 'exp_prop_RBIODEG_301F v2 modeling'  # automapped one
+    # dataset_name = 'exp_prop_RBIODEG_301F v3 modeling'
+    # dataset_name = 'exp_prop_RBIODEG_10_day_301F v3 modeling'
+    # dataset_name = 'exp_prop_RBIODEG_multiclass_301F v3 modeling'
+    
+    # dataset_name = 'exp_prop_RBIODEG_301F v4 modeling'    
+    # dataset_name = 'exp_prop_RBIODEG_10_day_301F v4 modeling'
+    dataset_name = 'exp_prop_RBIODEG_multiclass_301F v4 modeling'
+    
     write_to_db = True
     # write_to_db = False
    # ad_measure_model = [pc.Applicability_Domain_TEST_Embedding_Euclidean]
@@ -692,33 +702,33 @@ def run_biodeg_301F():
     df_external = df_external.drop_duplicates(subset=["ID"], keep="first").copy()
     
 
-    dataset_name_subset = 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG'
+    dataset_name_subset = 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG_2'
     session = getSession()
     df_smiles_subset = _fetch_set_qsar_smiles(session, dataset_name_subset, 1)
     
     
-     # if descriptor_set_name == 'WebTEST-default':    
-        # model=run_dataset(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False, 
-        #             ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)  # OK
-        # folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
-        # test_stats = run_test_set(df_external,model, folder,df_smiles_subset)    
-        # _summarize_fragrance_results_as_excel(session, folder, dataset_name)
-    
-    #
-    # # for method in ['rf', 'xgb']:        
-    # for method in ['rf']:
-    # # for method in ['xgb']:
-    #     model=run_dataset(dataset_name=dataset_name, qsar_method=method, feature_selection=False, descriptor_set_name=descriptor_set_name,
-    #                 ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)  # OK
-    #
+    # if descriptor_set_name == 'WebTEST-default' and "multiclass" not in dataset_name:    
+    #     model=run_dataset(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False, 
+    #                ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)  # OK
     #     folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
-    #     test_stats = _run_test_set(df_external, model, folder, df_smiles_subset)    
+    #     test_stats = _run_test_set(df_external,model, folder,df_smiles_subset)    
     #     _summarize_fragrance_results_as_excel(session, folder, dataset_name)
+    
+    
+    # for method in ['rf', 'xgb']:        
+    for method in ['rf']:
+    # for method in ['xgb']:
+        model=run_dataset(dataset_name=dataset_name, qsar_method=method, feature_selection=False, descriptor_set_name=descriptor_set_name,
+                    ad_measure_model=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)  # OK
+    
+        folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
+        test_stats = _run_test_set(df_external, model, folder, df_smiles_subset)    
+        _summarize_fragrance_results_as_excel(session, folder, dataset_name)
         
-    #
-    # # for method in ['reg','knn']:
-    # for method in ['rf', 'xgb', 'reg', 'knn']:
-    #
+    # for method in ['rf', 'xgb']:
+    # # # for method in ['reg','knn']:
+    # # for method in ['rf', 'xgb', 'reg', 'knn']:
+    # #
     #     params = set_hyper_parameters(qsar_method=method, feature_selection=True, descriptor_set_name=descriptor_set_name,
     #                                    splitting_name=splitting_name, dataset_name=dataset_name, ad_measure=ad_measure_model)
     #     params.descriptor_coefficient = 0.001
@@ -732,9 +742,10 @@ def run_biodeg_301F():
     #          unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder) 
     #
     #     folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
-    #     test_stats = run_test_set(df_external, model, folder, df_smiles_subset)    
+    #     test_stats = _run_test_set(df_external, model, folder, df_smiles_subset)    
     #     _summarize_fragrance_results_as_excel(session, folder, dataset_name)
 
+    
     
     df_stats, _ = Results.summarize_model_stats(dataset_name, append_to_models_folder=append_to_models_folder, includeAD=True)
     df_stats_fragrance=_summarize_fragrance_results(dataset_name, append_to_models_folder)
@@ -744,9 +755,6 @@ def run_biodeg_301F():
     
     
     # _calculate_fragrance_stats(dataset_name, append_to_models_folder, 'exp_prop_RBIODEG_RIFM_2026_08_12_CHEMREG')
-
-
-
 
 
 def run_pchem():
@@ -985,8 +993,8 @@ def main():
     
     # run_biodeg_nite()
     
-    run_biodeg_rifm()
-    # run_biodeg_301F()
+    # run_biodeg_rifm()
+    run_biodeg_301F()
 
     
     # mi=ModelInitializer()

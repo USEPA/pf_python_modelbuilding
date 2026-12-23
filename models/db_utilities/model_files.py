@@ -8,8 +8,12 @@ from sqlalchemy import text
 import os
 from util.database_utilities import getSession
 
+
+from pathlib import Path
+
 import logging
 from logging import INFO, DEBUG, ERROR
+
 import coloredlogs
 
 custom_level_styles = {
@@ -25,7 +29,7 @@ coloredlogs.install(level=level, milliseconds=True, level_styles=custom_level_st
                     fmt='%(asctime)s - %(name)s - %(levelname)s - %(message)s (%(filename)s:%(lineno)d)')
 
 
-def update_tester_page(file_name_in_resources="test_api_882.html", file_name_in_db="default", description="The default tester webpage"):
+def update_tester_page(file_name_in_resources="test_uvicorn1.html", file_name_in_db="default", description="The default tester webpage"):
     PROJECT_ROOT = os.getenv("PROJECT_ROOT")
     file_path = os.path.join(PROJECT_ROOT, "resources", file_name_in_resources)
 
@@ -123,14 +127,35 @@ def upload_or_update_model_file_in_db(file_bytes, username, fk_model_id, fk_file
         session.rollback()
         logging.error(f"An error occurred: {e}")
 
+def upload_qmrf():
+    fk_model_id = 1754
+    # fk_model_id = 1961
+    fk_file_type_id = 1  # QMRF
+    session = getSession()
+    username = os.getenv("USER_ID", "tmarti02")
+    file_name = f"Koc_RF_Model_QMRF_{fk_model_id}.pdf"
+    folder = Path(r"C:\Users\tmarti02\OneDrive - Environmental Protection Agency (EPA)\000 Papers\2026 Koc")
+    filepath = folder / file_name
 
-if __name__ == '__main__':
-    from dotenv import load_dotenv
-    load_dotenv('../../personal.env')
+    with open(filepath, "rb") as f:
+        file_bytes = f.read()
 
+    upload_or_update_model_file_in_db(
+        file_bytes, username, fk_model_id, fk_file_type_id, session
+    )
+    
+def update_tester():
+    
     # Update the tester page in the database with the specified file from resources
     file_name_in_resources = "test_api_882.html"  # Default: "test_api_882.html"
     file_name_in_db = "default"  # Default: "default"
     description = "The default tester webpage"  # Default: "The default tester webpage"
-
     update_tester_page(file_name_in_resources, file_name_in_db, description)
+    
+
+if __name__ == '__main__':
+    from dotenv import load_dotenv
+    load_dotenv('../../personal.env')
+    
+    # update_tester()
+    upload_qmrf()
