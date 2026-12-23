@@ -6,18 +6,23 @@ ENV PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 # CVE-2026-109518: refresh OS packages and reject vulnerable APT versions.
-ARG SECURITY_REFRESH=2026-12-09
+ARG SECURITY_REFRESH=2026-12-23
 RUN apt-get -o Acquire::Retries=0 update && apt-get -o Acquire::Retries=0 upgrade -y \
     && apt-get -o Acquire::Retries=0 install -y --no-install-recommends \
         ca-certificates python3 libfreetype6 libfontconfig1 fonts-dejavu-core libstdc++6 libgomp1 \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge 2.8.4ubuntu0.1 \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libapt-pkg6.0t64)" ge 2.8.4ubuntu0.1 \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge '2.39-0ubuntu8.13' \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' perl-base)" ge '5.38.2-3.2ubuntu0.9' \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpython3.12-minimal)" ge '3.12.3-1ubuntu0.19' \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpython3.12-stdlib)" ge '3.12.3-1ubuntu0.19' \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' python3.12)" ge '3.12.3-1ubuntu0.19' \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' python3.12-minimal)" ge '3.12.3-1ubuntu0.19' \
     && rm -rf /var/lib/apt/lists/*
 
 FROM runtime AS builder
 # CVE-2026-109518: refresh OS packages and reject vulnerable APT versions.
-ARG SECURITY_REFRESH=2026-12-09
+ARG SECURITY_REFRESH=2026-12-23
 RUN apt-get -o Acquire::Retries=0 update \
     && apt-get -o Acquire::Retries=0 install -y --no-install-recommends build-essential python3-dev python3-venv \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge 2.8.4ubuntu0.1 \
