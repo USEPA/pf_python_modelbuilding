@@ -169,19 +169,65 @@ class PredictionCacheIntegrityTests(unittest.TestCase):
 
     def test_mixed_unavailable_model_keeps_legacy_koc_hit_normalized_and_cas_upgraded(self):
         self.metadata.update(modelId=1754,propertyName=pc.KOC,unitsModel=pc.LOG_L_KG,unitsDisplay=pc.LOG_L_KG)
-        old=self.report('CCO');old['modelResults'].update(unitsDisplay=pc.L_KG,predictionValueUnitsDisplay=100)
+        old=self.report('CCO');old['modelResults'].update(unitsDisplay=pc.LOG_L_KG,
+                                                       unitsLinear=pc.L_KG,predictionValueUnitsLinear=100)
         del old['neighborResultsTraining']['MAE']
         self.records={'CCO-1754':copy.deepcopy(old)}
         self.resolve.side_effect=None;self.resolve.return_value=(None,self.metadata,'model source unavailable')
         output=self.predictor._predict_from_db_batch(1754,['CCO','CCC'])
         result=output[0]['modelResults']
-        self.assertEqual(result['predictionValueUnitsDisplay'],2.0)
-        self.assertEqual(result['predictionValueUnitsLinear'],100)
-        self.assertEqual(result['unitsDisplay'],pc.LOG_L_KG)
+        self.assertEqual(output[0]['modelDetails']['unitsDisplay'],pc.L_KG)
+        self.assertEqual(result['predictionValueUnitsModel'],2.0)
+        self.assertEqual(result['predictionValueUnitsDisplay'],100)
+        self.assertNotIn('predictionValueUnitsLinear',result)
+        self.assertNotIn('unitsLinear',result)
+        self.assertEqual(result['unitsDisplay'],pc.L_KG)
         self.assert_refused(output[1],'model source unavailable')
         self.assertEqual(self.cas_writes[0][1],old)
-        self.assertEqual(self.records['CCO-1754']['modelResults']['unitsDisplay'],pc.LOG_L_KG)
+        self.assertEqual(self.records['CCO-1754']['modelResults']['unitsDisplay'],pc.L_KG)
         self.generate.assert_not_called()
+
+    def test_fresh_log_koc_prediction_uses_linear_display_without_embedded_metadata(self):
+        self.predictor._units_converter = runtime.UnitsConverter()
+        model = SimpleNamespace(modelId='1961', propertyName=pc.LOG_KOC,
+                                unitsModel=pc.LOG_L_KG, unitsDisplay=pc.LOG_L_KG)
+        chemical = {'smiles': 'CCO', 'sid': None}
+
+        def set_experimental_value(chemical, model, results, training, prediction):
+            results.experimentalValueUnitsModel = 0.20
+            results.experimentalValueSet = 'Training'
+
+        with patch.object(self.predictor, 'setExpValue', side_effect=set_experimental_value):
+            report = self.predictor._finalize_prediction_report(
+                model, None, chemical, None, 0.42, generate_report=False,
+                ad_results=[], prepared_chemical=chemical,
+            )
+
+        result = report['modelResults']
+        self.assertEqual(result['unitsModel'], pc.LOG_L_KG)
+        self.assertEqual(result['unitsDisplay'], pc.L_KG)
+        self.assertEqual(result['experimentalValueUnitsModel'], 0.20)
+        self.assertEqual(result['predictionValueUnitsModel'], 0.42)
+        self.assertAlmostEqual(result['experimentalValueUnitsDisplay'], 10 ** 0.20)
+        self.assertAlmostEqual(result['predictionValueUnitsDisplay'], 10 ** 0.42)
+        self.assertNotIn('unitsLinear', result)
+        self.assertNotIn('predictionValueUnitsLinear', result)
+
+    def test_cached_log_koc_uses_embedded_property_when_cached_metadata_is_partial(self):
+        self.metadata.update(modelId=1961, propertyName=None, unitsModel=pc.LOG_L_KG,
+                             unitsDisplay=pc.LOG_L_KG)
+        old = self.report('CCO')
+        old['modelDetails'] = {**self.metadata, 'propertyName': pc.KOC}
+        self.records = {'CCO-1961': copy.deepcopy(old)}
+
+        row = self.predictor._predict_from_db_batch(1961, ['CCO'])[0]
+
+        self.assertEqual(row['modelDetails']['unitsDisplay'], pc.L_KG)
+        self.assertEqual(row['modelResults']['unitsDisplay'], pc.L_KG)
+        self.assertEqual(row['modelResults']['predictionValueUnitsDisplay'], 100.0)
+        self.resolve.assert_not_called()
+        self.generate.assert_not_called()
+        self.assertEqual(self.cas_writes[0][1], old)
 
     def test_cached_disconnected_input_reuses_current_successful_standardization_before_prediction(self):
         smiles='CCO.Cl';key=smiles+'-1065';old=self.report(smiles,value=9.0)

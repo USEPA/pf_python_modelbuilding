@@ -38,25 +38,34 @@ class PredictionIdentityRegressionTests(unittest.TestCase):
         self.assertNotIn('inchiKey', chemical)
 
     def test_unit_normalization_preserves_zero_negative_and_missing_predictions(self):
-        from util.model_result_units import normalize_log_koc_prediction
+        from util.report_cache_enrichment import enrich_prediction_report
         from util import predict_constants as pc
+        details = {'modelId': 1961, 'propertyName': pc.KOC,
+                   'unitsModel': pc.LOG_L_KG, 'unitsDisplay': pc.LOG_L_KG}
         for value, linear in [(0.0, 1.0), (-2.0, 0.01), (None, None)]:
             with self.subTest(value=value):
                 original = {'modelResults': {'predictionValueUnitsModel': value,
-                            'predictionValueUnitsDisplay': linear, 'unitsModel': pc.LOG_L_KG, 'unitsDisplay': pc.L_KG}}
+                            'predictionValueUnitsDisplay': value, 'unitsModel': pc.LOG_L_KG, 'unitsDisplay': pc.LOG_L_KG}}
                 before = copy.deepcopy(original)
-                result = normalize_log_koc_prediction(original, 1754)
-                self.assertEqual(result['modelResults']['predictionValueUnitsDisplay'], value)
-                self.assertEqual(result['modelResults']['predictionValueUnitsLinear'], linear)
-                self.assertEqual(result['modelResults']['unitsDisplay'], pc.LOG_L_KG)
-                self.assertEqual(normalize_log_koc_prediction(result, 1754), result)
+                result, _ = enrich_prediction_report(original, details)
+                self.assertEqual(result['modelResults']['predictionValueUnitsModel'], value)
+                self.assertEqual(result['modelResults']['predictionValueUnitsDisplay'], linear)
+                self.assertNotIn('predictionValueUnitsLinear', result['modelResults'])
+                self.assertEqual(result['modelResults']['unitsDisplay'], pc.L_KG)
+                self.assertEqual(enrich_prediction_report(result, details), (result, False))
                 self.assertEqual(original, before)
 
     def test_normalizing_one_model_does_not_change_neighboring_batch_results(self):
-        from util.model_result_units import normalize_log_koc_prediction
-        source = {'modelResults': {'predictionValueUnitsModel': 2.0, 'predictionValueUnitsDisplay': 100.0}}
+        from util.report_cache_enrichment import enrich_prediction_report
+        from util import predict_constants as pc
+        source = {'modelResults': {'predictionValueUnitsModel': 2.0, 'predictionValueUnitsDisplay': 2.0,
+                                   'unitsModel': pc.LOG_L_KG, 'unitsDisplay': pc.LOG_L_KG}}
         batch = [copy.deepcopy(source), copy.deepcopy(source)]
-        output = [normalize_log_koc_prediction(p, model) for p, model in zip(batch, [1754, 1065])]
-        self.assertEqual(output[0]['modelResults']['predictionValueUnitsDisplay'], 2.0)
+        details = [
+            {'modelId': 99999, 'propertyName': pc.LOG_KOC, 'unitsModel': pc.LOG_L_KG, 'unitsDisplay': pc.LOG_L_KG},
+            {'modelId': 1754, 'propertyName': pc.BCF, 'unitsModel': pc.LOG_L_KG, 'unitsDisplay': pc.LOG_L_KG},
+        ]
+        output = [enrich_prediction_report(p, model)[0] for p, model in zip(batch, details)]
+        self.assertEqual(output[0]['modelResults']['predictionValueUnitsDisplay'], 100.0)
         self.assertEqual(output[1], source)
         self.assertEqual(batch, [source, source])

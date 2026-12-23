@@ -43,10 +43,7 @@ from sklearn.neighbors import NearestNeighbors
 import numpy as np
 
 from util.units_converter import UnitsConverter
-from util.model_result_units import (
-    normalize_log_koc_model_details,
-    normalize_log_koc_prediction,
-)
+from util.model_result_units import get_display_units, normalize_model_details
 from util.indigo_utils import IndigoUtils
 from util.serialization_compat import deserialize_model, refresh_legacy_serialized_model
 from util.prediction_cache_key_utils import (
@@ -65,6 +62,7 @@ from util.report_cache_enrichment import (
     enrich_prediction_report,
     model_details_need_enrichment,
     prediction_report_missing_fields,
+    prediction_report_model_details,
 )
 from util.prediction_input_eligibility import prediction_input_refusal
 
@@ -1275,7 +1273,7 @@ class ModelDetails:
         self.datasetName = model.datasetName
         
         self.unitsModel = model.unitsModel
-        self.unitsDisplay = model.unitsDisplay
+        self.unitsDisplay = get_display_units(model.propertyName, model.unitsModel, model.unitsDisplay)
 
         self.urlQMRF = None
         self.urlExcelSummary = None
@@ -1672,7 +1670,7 @@ class ModelPredictor:
             return prediction
 
         prediction_with_details = dict(prediction)
-        prediction_with_details["modelDetails"] = model_details_dict
+        prediction_with_details["modelDetails"] = normalize_model_details(model_details_dict)
         return prediction_with_details
 
     @staticmethod
@@ -2333,7 +2331,9 @@ class ModelPredictor:
         )
 
     def _enrich_cached_model_details(self, model_id, fileAPI, payload, report_version, model=None):
-        if report_version >= REPORT_ENRICHMENT_VERSION and not model_details_need_enrichment(payload):
+        if (report_version >= REPORT_ENRICHMENT_VERSION
+                and normalize_model_details(payload) is payload
+                and not model_details_need_enrichment(payload)):
             return payload
 
         key = (str(model_id), fileAPI)
@@ -2392,7 +2392,7 @@ class ModelPredictor:
                 # Link generation only formats cached identifiers and the API URL.
                 details = SimpleNamespace(**payload)
                 self.addLinks(details, fileAPI)
-                payload = normalize_log_koc_model_details(vars(details), model_id)
+                payload = vars(details)
                 version = REPORT_ENRICHMENT_VERSION if not model_details_need_enrichment(payload) else 0
                 if model_cache.model_artifact_cache_enabled():
                     try:
@@ -2448,7 +2448,7 @@ class ModelPredictor:
                     self._remember_report_enrichment_retry(
                         (str(model_id), fileAPI), cached_model_details, cached_model_details,
                     )
-        return self._refresh_model_file_links(normalize_log_koc_model_details(cached_model_details, model_id), model_id, fileAPI)
+        return self._refresh_model_file_links(normalize_model_details(cached_model_details), model_id, fileAPI)
 
     @staticmethod
     def _write_model_details_cache(model_id, fileAPI, model_details_dict, report_version=REPORT_ENRICHMENT_VERSION):
@@ -2476,8 +2476,10 @@ class ModelPredictor:
         if isinstance(cache, dict) and cache.get("file_api") == fileAPI:
             payload = cache["payload"]
             if cache.get("enrichment_retry_after", 0) > time.monotonic():
-                return self._refresh_model_file_links(normalize_log_koc_model_details(payload, model.modelId), model.modelId, fileAPI)
-            if cache.get("report_version", 0) < REPORT_ENRICHMENT_VERSION or model_details_need_enrichment(payload):
+                return self._refresh_model_file_links(normalize_model_details(payload), model.modelId, fileAPI)
+            if (cache.get("report_version", 0) < REPORT_ENRICHMENT_VERSION
+                    or normalize_model_details(payload) is not payload
+                    or model_details_need_enrichment(payload)):
                 persisted_payload = None
                 pinned_source = os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo" and bool(os.getenv("PREDICTOR_DATA_VERSION"))
                 if model_cache.model_artifact_cache_enabled() and not pinned_source:
@@ -2503,7 +2505,7 @@ class ModelPredictor:
                     "report_version": REPORT_ENRICHMENT_VERSION if complete else 0,
                     "enrichment_retry_after": 0 if complete else time.monotonic() + _REPORT_ENRICHMENT_RETRY_SECONDS,
                 }
-            return self._refresh_model_file_links(normalize_log_koc_model_details(payload, model.modelId), model.modelId, fileAPI)
+            return self._refresh_model_file_links(normalize_model_details(payload), model.modelId, fileAPI)
 
         modelDetails = ModelDetails(model)
 
@@ -2527,7 +2529,6 @@ class ModelPredictor:
 
         payload = dict(modelDetails.__dict__)
         payload, _ = enrich_model_details(payload, model)
-        payload = normalize_log_koc_model_details(payload, model.modelId)
         complete = not model_details_need_enrichment(payload)
         model._model_details_cache = {
             "file_api": fileAPI, "payload": payload,
@@ -2557,12 +2558,10 @@ class ModelPredictor:
         updates = {}
         for index, matched_key, original in cached_rows:
             source = self._prediction_to_obj(original)
-            model_id = (model_details or {}).get("modelId")
-            normalized = normalize_log_koc_prediction(source, model_id)
             enriched, changed = enrich_prediction_report(
-                normalized, model_details,
+                source, model_details,
             )
-            if not changed and normalized == source:
+            if not changed:
                 continue
             results[index] = self._prediction_from_cached_value_for_smiles(
                 enriched, smiles_list[index],
@@ -3101,13 +3100,14 @@ class ModelPredictor:
 
         uc = self._units_converter
         average_mass = chemical.get("averageMass")
+        display_units = get_display_units(model.propertyName, model.unitsModel, model.unitsDisplay)
 
         if model_results.experimentalValueUnitsModel is not None:
             model_results.experimentalValueUnitsDisplay = uc.convert_units(
                 model.propertyName,
                 model_results.experimentalValueUnitsModel,
                 model.unitsModel,
-                model.unitsDisplay,
+                display_units,
                 chemical["sid"],
                 average_mass,
             )
@@ -3116,16 +3116,16 @@ class ModelPredictor:
             model.propertyName,
             pred_value,
             model.unitsModel,
-            model.unitsDisplay,
+            display_units,
             chemical["sid"],
             average_mass,
         )
-        model_results.unitsDisplay = model.unitsDisplay
+        model_results.unitsDisplay = display_units
 
         if generate_report and (neighbor_results_training is None or neighbor_results_prediction is None):
             neighbor_results_training, neighbor_results_prediction = self.addNeighborsFromSets(model, model_results, df_prediction)
 
-        report = self._build_report_dict(
+        return self._build_report_dict(
             prepared_response_chemical if prepared_response_chemical is not None else chemical,
             model_details_dict,
             model_results,
@@ -3133,7 +3133,6 @@ class ModelPredictor:
             neighbor_results_prediction=neighbor_results_prediction,
             standardized_chemical=prepared_standardized_chemical,
         )
-        return normalize_log_koc_prediction(report, model.modelId)
 
     def _standardize_smiles_batch_subset(self, stdizer_api, smiles_list, model, split_depth=0):
         if len(smiles_list) == 1:
@@ -3624,8 +3623,7 @@ class ModelPredictor:
                     )
                     replacements[idx] = (matched_cache_key, prediction)
                 elif self._cached_source_eligible(full_report, service):
-                    normalized = normalize_log_koc_prediction(full_report, model_id)
-                    enriched, _ = enrich_prediction_report(normalized, details)
+                    enriched, _ = enrich_prediction_report(full_report, details)
                     if prediction_report_missing_fields(enriched, details):
                         replacements[idx] = (matched_cache_key, prediction)
                     else:
@@ -3645,13 +3643,15 @@ class ModelPredictor:
             missing_cache_keys.append(cache_key)
 
         model = None
-        if model_details_dict is None:
+        if model_details_dict is None or not all(model_details_dict.get(name) for name in ("propertyName", "unitsModel", "unitsDisplay")):
             for _, _, original in cached_rows:
                 cached_report = self._prediction_to_obj(original)
                 embedded = cached_report.get("modelDetails") if isinstance(cached_report, dict) else None
                 if isinstance(embedded, dict) and str(embedded.get("modelId", model_id)) == str(model_id):
-                    model_details_dict, _ = enrich_model_details(embedded)
-                    model_details_dict = normalize_log_koc_model_details(model_details_dict, model_id)
+                    if model_details_dict is None:
+                        model_details_dict, _ = enrich_model_details(embedded)
+                    else:
+                        model_details_dict = prediction_report_model_details(cached_report, model_details_dict)
                     break
 
         if missing_indices:
@@ -3676,7 +3676,7 @@ class ModelPredictor:
                         if prediction is not None else prediction
                         for prediction in results
                     ]
-                return [normalize_log_koc_prediction(prediction, model_id) for prediction in results]
+                return results
 
         if missing_indices:
             retained = []
@@ -3740,7 +3740,7 @@ class ModelPredictor:
                 for prediction in results
             ]
 
-        return [normalize_log_koc_prediction(prediction, model_id) for prediction in results]
+        return results
 
     @staticmethod
     def _prediction_input_refusal(smiles, descriptor_service=None):

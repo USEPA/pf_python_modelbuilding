@@ -29,15 +29,14 @@ def fragment(inside=True):
 class ConfiguredADCacheTests(unittest.TestCase):
     def setUp(self):
         self.details = {'modelId': 1754, 'propertyName': pc.KOC, 'propertyIsBinary': False,
-                        'unitsModel': pc.LOG_L_KG, 'unitsDisplay': pc.LOG_L_KG,
+                        'unitsModel': pc.LOG_L_KG, 'unitsDisplay': pc.L_KG,
                         'descriptorService': 'webtest', 'applicabilityDomainName': EUCLIDEAN + ' and ' + FRAGMENTS,
                         'performance': {'train': {'N': 1}, 'external': {'N': 1}}}
         self.report = {
             'chemicalIdentifiers': {'smiles': 'CCO', 'canonicalSmiles': 'CCO'},
-            'modelResults': {'predictionValueUnitsModel': 2.0, 'predictionValueUnitsDisplay': 2.0,
-                             'predictionValueUnitsLinear': 100.0, 'unitsModel': pc.LOG_L_KG,
-                             'unitsDisplay': pc.LOG_L_KG, 'unitsLinear': pc.L_KG,
-                             'experimentalValueUnitsLinear': None, 'experimentalValueUnitsDisplay': None,
+            'modelResults': {'predictionValueUnitsModel': 2.0, 'predictionValueUnitsDisplay': 100.0,
+                             'unitsModel': pc.LOG_L_KG, 'unitsDisplay': pc.L_KG,
+                             'experimentalValueUnitsDisplay': None,
                              'predictionError': None, 'adEstimates': [euclidean(), unknown_fragments()]},
             'neighborResultsTraining': {'neighbors': [{'exp': 1, 'pred': 1}], 'MAE': 0.0},
             'neighborResultsPrediction': {'neighbors': [{'exp': 1, 'pred': 1}], 'MAE': 0.0},

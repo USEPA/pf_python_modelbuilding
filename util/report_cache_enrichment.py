@@ -9,6 +9,9 @@ import math
 from collections.abc import Mapping
 from numbers import Number
 
+from util import predict_constants as pc
+from util.model_result_units import get_display_units, normalize_model_details
+
 
 REPORT_ENRICHMENT_VERSION = 1
 _UNAVAILABLE = object()
@@ -297,6 +300,9 @@ def enrich_model_details(payload, model=None):
             value = getattr(model, attribute, _UNAVAILABLE)
             if value is not _UNAVAILABLE and not _missing(value):
                 changed |= _fill(enriched, key, _scalar(value))
+    normalized = normalize_model_details(enriched)
+    changed |= normalized is not enriched
+    enriched = normalized
     if _scalar(enriched.get("propertyIsBinary")) is True:
         changed |= _fill(enriched, "numCategories", _category_count(enriched, model))
     if _regression_coefficients_apply(enriched):
@@ -372,15 +378,82 @@ def _report_error(payload):
     return bool(payload.get("error") or (result.get("predictionError") if isinstance(result, Mapping) else None))
 
 
+def prediction_report_model_details(payload, model_details=None):
+    """Resolve the metadata needed to interpret a cached result's units."""
+    embedded = payload.get("modelDetails")
+    details = model_details if isinstance(model_details, Mapping) else embedded
+    if isinstance(model_details, Mapping) and isinstance(embedded, Mapping):
+        model_id, embedded_id = model_details.get("modelId"), embedded.get("modelId")
+        if model_id is None or embedded_id is None or str(model_id) == str(embedded_id):
+            unit_fields = {
+                name: embedded[name]
+                for name in ("propertyName", "unitsModel", "unitsDisplay")
+                if not _unit_text(model_details.get(name)) and _unit_text(embedded.get(name))
+            }
+            if unit_fields:
+                details = {**model_details, **unit_fields}
+    result = payload.get("modelResults")
+    if isinstance(result, Mapping) and result.get("unitsModel") == pc.LOG_L_KG:
+        # Old Koc reports can lack modelDetails. The deprecated linear-unit
+        # field identifies that format even when the metadata cache is missing.
+        context = dict(details) if isinstance(details, Mapping) else {}
+        if context.get("unitsModel") in (None, "", pc.LOG_L_KG):
+            if not context.get("propertyName") and result.get("unitsLinear") == pc.L_KG:
+                context["propertyName"] = pc.KOC
+            if get_display_units(context.get("propertyName"), pc.LOG_L_KG, None) == pc.L_KG:
+                details = {**context, "unitsModel": pc.LOG_L_KG}
+    return normalize_model_details(details)
+
+
+def _restore_legacy_display(result, details):
+    """Restore the standard display fields of reports saved with the old Koc format."""
+    if get_display_units(details.get("propertyName"), details.get("unitsModel"), None) != pc.L_KG:
+        return False
+    if result.get("unitsModel") not in (None, "", pc.LOG_L_KG):
+        return False
+    display_units = result.get("unitsDisplay")
+    if display_units not in (None, "", pc.LOG_L_KG, pc.L_KG):
+        return False
+    if display_units == pc.L_KG and not any(name in result for name in (
+        "unitsLinear", "predictionValueUnitsLinear", "experimentalValueUnitsLinear",
+    )):
+        return False
+    changed = False
+    for display_name, legacy_name in (
+        ("predictionValueUnitsDisplay", "predictionValueUnitsLinear"),
+        ("experimentalValueUnitsDisplay", "experimentalValueUnitsLinear"),
+    ):
+        # Keep existing linear display values. Otherwise recover a value only
+        # when the legacy field carries an explicit linear unit label.
+        if display_units != pc.L_KG or _finite_result_number(result.get(display_name)) is None:
+            value = result.get(legacy_name) if result.get("unitsLinear") == pc.L_KG else None
+            if _finite_result_number(value) is None:
+                value = None
+            previous = result.get(display_name)
+            if previous != value or (previous is not None and _finite_result_number(previous) is None):
+                result[display_name] = value
+                changed = True
+        if legacy_name in result:
+            del result[legacy_name]
+            changed = True
+    if "unitsLinear" in result:
+        del result["unitsLinear"]
+        changed = True
+    if display_units != pc.L_KG:
+        result["unitsDisplay"] = pc.L_KG
+        changed = True
+    return changed
+
+
 def _repair_result_units(payload, details):
     """Fill missing deterministic conversions; never infer a prediction or MW."""
     result = payload.get("modelResults")
     if not isinstance(result, dict) or _report_error(payload):
         return False
+    changed = _restore_legacy_display(result, details)
     value = _finite_result_number(result.get("predictionValueUnitsModel"))
     if value is None:
-        return False
-    changed = False
+        return changed
     for name in ("unitsModel", "unitsDisplay"):
         supplied = details.get(name)
         if _unit_text(supplied):
@@ -421,23 +494,6 @@ def _repair_result_units(payload, details):
         converted = _finite_result_number(converted)
         if converted is not None:
             changed |= _fill(result, display_name, converted)
-    from util.model_result_units import is_log_koc_model_details
-    if is_log_koc_model_details(dict(details), details.get("modelId")):
-        from util import predict_constants as pc
-        changed |= _fill(result, "unitsLinear", details.get("unitsLinear") or pc.L_KG)
-        for model_name, linear_name in (
-            ("predictionValueUnitsModel", "predictionValueUnitsLinear"),
-            ("experimentalValueUnitsModel", "experimentalValueUnitsLinear"),
-        ):
-            raw = _finite_result_number(result.get(model_name))
-            if raw is None or not _missing(result.get(linear_name)):
-                continue
-            try:
-                converted = _finite_result_number(math.pow(10, raw))
-            except (ArithmeticError, ValueError):
-                converted = None
-            if converted is not None:
-                changed |= _fill(result, linear_name, converted)
     return changed
 
 
@@ -459,19 +515,13 @@ def prediction_report_missing_fields(payload, model_details=None, require_report
     for name in ("predictionValueUnitsModel", "predictionValueUnitsDisplay"):
         if _finite_result_number(result.get(name)) is None:
             missing.append("modelResults." + name)
-    details = model_details if isinstance(model_details, Mapping) else payload.get("modelDetails")
+    details = prediction_report_model_details(payload, model_details)
     details = details if isinstance(details, Mapping) else {}
     for name in ("unitsModel", "unitsDisplay"):
         if not _unit_text(result.get(name)):
             missing.append("modelResults." + name)
         elif _unit_text(details.get(name)) and not _units_equal(result[name], details[name]):
             missing.append("modelResults." + name + ":metadata_conflict")
-    from util.model_result_units import is_log_koc_model_details
-    if is_log_koc_model_details(dict(details), details.get("modelId")):
-        if _finite_result_number(result.get("predictionValueUnitsLinear")) is None:
-            missing.append("modelResults.predictionValueUnitsLinear")
-        if not _unit_text(result.get("unitsLinear")):
-            missing.append("modelResults.unitsLinear")
     if not require_report_sections:
         return tuple(missing)
     configured = details.get("applicabilityDomainName")
@@ -552,11 +602,16 @@ def enrich_prediction_report(payload, model_details):
     enriched = copy.deepcopy(payload)
     if not isinstance(enriched, dict):
         return enriched, False
-    details = model_details if isinstance(model_details, Mapping) else enriched.get("modelDetails")
+    embedded = enriched.get("modelDetails")
+    normalized = normalize_model_details(embedded)
+    changed = normalized is not embedded
+    if changed:
+        enriched["modelDetails"] = normalized
+    details = prediction_report_model_details(enriched, model_details)
     if not isinstance(details, Mapping):
-        return enriched, False
+        return enriched, changed
     kind = _kind(details)
-    changed = _repair_result_units(enriched, details)
+    changed |= _repair_result_units(enriched, details)
     for name in ("neighborResultsTraining", "neighborResultsPrediction"):
         report = enriched.get(name)
         if not isinstance(report, dict):
