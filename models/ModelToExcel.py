@@ -34,6 +34,7 @@ import applicability_domain.applicability_domain_utilities as adu
 from dataclasses import dataclass, field
 from pathlib import Path
 from dotenv import load_dotenv
+from db.project_data_store import get_project_repository, is_mongo_repository
 import warnings
 
 import logging
@@ -54,7 +55,7 @@ coloredlogs.install(level=logging_level, milliseconds=True, level_styles=level_s
                     fmt='%(asctime)s - %(name)s - %(levelname)s - %(message)s (%(filename)s:%(lineno)d)')
 
 load_dotenv("../personal.env")
-PROJECT_ROOT = os.getenv("PROJECT_ROOT")
+PROJECT_ROOT = os.getenv("PROJECT_ROOT") or str(Path(__file__).resolve().parents[1])
 
 pd.options.mode.chained_assignment = None  # default='warn'
 warnings.filterwarnings("ignore", category=FutureWarning,
@@ -80,6 +81,7 @@ class ModelDataObjects:
 
     # Pre-constructed dataframes related to the Model object (passed to DataQuerier)
     df_pv: Optional[pd.DataFrame] = None
+    df_pv_external: Optional[pd.DataFrame] = None
     df_gmd: Optional[pd.DataFrame] = None
     df_gmd_external: Optional[pd.DataFrame] = None
     experimental_parameters: Optional[pd.DataFrame] = None
@@ -107,6 +109,7 @@ class ModelDataObjects:
 
     # DataQuerier object to handle queries (best left as None for automatic initialization, but can be pre-constructed)
     data_querier: Optional["DataQuerier"] = None
+    repository: Optional[Any] = None
 
     def __post_init__(self):
         logging.info("Initializing ModelDataObjects...")
@@ -114,18 +117,19 @@ class ModelDataObjects:
             logging.debug(f"model_id provided, initializing using DataQuerier for model_id={self.model_id}...")
             if self.model is not None:
                 logging.warning(f"Both model_id and model provided, priority given to model_id, database will be queried for model_id={self.model_id}...")
-            
-            data_querier = DataQuerier(model_id=self.model_id, query_args=self.query_args)
+    
+            data_querier = self.data_querier or DataQuerier(model_id=self.model_id, query_args=self.query_args, repository=self.repository)
             self.data_querier = data_querier
-
+            self.repository = data_querier.repository
+    
             self.model = data_querier.model
-
             self.df_pv = data_querier.df_pv
+            self.df_pv_external = data_querier.df_pv_external
             self.df_gmd = data_querier.df_gmd
             self.df_gmd_external = data_querier.df_gmd_external
             self.experimental_parameters = data_querier.experimental_parameters
             self.results_dict = data_querier.results_dict
-
+    
             self.cover_sheet_df = data_querier.query_cover_sheet_df()
             self.statistics_df = data_querier.query_statistics_df()
             self.records_df = data_querier.query_records_df()
@@ -138,26 +142,30 @@ class ModelDataObjects:
             self.external_predictions_df = data_querier.query_external_predictions_df()
             self.superheaders = DataTransformer.get_superheaders(self.records_df, self.experimental_parameters["Field"].tolist())
             self.external_superheaders = DataTransformer.get_superheaders(self.external_records_df, self.experimental_parameters["Field"].tolist())
-
+    
         elif self.model is not None:
             logging.debug("Initializing with provided model and dataframes...")
-            if self.df_pv is None:
-                logging.warning("df_pv is None, will be queried from the database using the provided model")
-            if self.df_gmd is None:
-                logging.warning("df_gmd is None, will be queried from the database using the provided model")
-            if getattr(self.model, "external_dataset_name", False) and self.df_gmd_external is None:
-                logging.warning("df_gmd_external is None, will be queried from the database using the provided model")
-            
             self.model_id = getattr(self.model, "modelId", None)
-
-            data_querier = DataQuerier(model=self.model, df_pv=self.df_pv, df_gmd=self.df_gmd, df_gmd_external=self.df_gmd_external, experimental_parameters=self.experimental_parameters, query_args=self.query_args)
+    
+            data_querier = self.data_querier or DataQuerier(
+                model=self.model,
+                df_pv=self.df_pv,
+                df_pv_external=self.df_pv_external,
+                df_gmd=self.df_gmd,
+                df_gmd_external=self.df_gmd_external,
+                experimental_parameters=self.experimental_parameters,
+                query_args=self.query_args,
+                repository=self.repository,
+            )
             self.data_querier = data_querier
-
+            self.repository = data_querier.repository
+    
             self.df_pv = data_querier.df_pv
+            self.df_pv_external = data_querier.df_pv_external
             self.df_gmd = data_querier.df_gmd
             self.df_gmd_external = data_querier.df_gmd_external
             self.experimental_parameters = data_querier.experimental_parameters
-
+    
             self.cover_sheet_df = data_querier.query_cover_sheet_df()
             self.statistics_df = data_querier.query_statistics_df()
             self.records_df = data_querier.query_records_df()
@@ -170,7 +178,7 @@ class ModelDataObjects:
             self.external_predictions_df = data_querier.query_external_predictions_df()
             self.superheaders = DataTransformer.get_superheaders(self.records_df, self.experimental_parameters["Field"].tolist())
             self.external_superheaders = DataTransformer.get_superheaders(self.external_records_df, self.experimental_parameters["Field"].tolist())
-
+    
         else:
             logging.debug("Not initialized with model_id or model, manual initialization required")
 
@@ -1073,16 +1081,18 @@ class DataQuerier:
     
     def __init__(
             self,
-            model_id: Optional[int]=None,
-            engine: Optional[Engine]=None,
-            session: Optional[Session]=None,
-            query_args: Optional[dict[str, dict[str, Any]]]=None,
-            model: Optional[Model]=None,
-            df_pv: Optional[pd.DataFrame]=None,
-            df_pv_external: Optional[pd.DataFrame]=None,
-            df_gmd: Optional[pd.DataFrame]=None,
-            df_gmd_external: Optional[pd.DataFrame]=None,
-            experimental_parameters: Optional[pd.DataFrame]=None
+
+            model_id: Optional[int] = None,
+            engine: Optional[Engine] = None,
+            session: Optional[Session] = None,
+            query_args: Optional[dict[str, dict[str, Any]]] = None,
+            model: Optional[Model] = None,
+            df_pv: Optional[pd.DataFrame] = None,
+            df_pv_external: Optional[pd.DataFrame] = None,
+            df_gmd: Optional[pd.DataFrame] = None,
+            df_gmd_external: Optional[pd.DataFrame] = None,
+            experimental_parameters: Optional[pd.DataFrame] = None,
+            repository: Optional[Any] = None,
         ):
         """Initialize DataQuerier for database access and data retrieval.
 
@@ -1101,8 +1111,20 @@ class DataQuerier:
         """
         self.model_id = model_id
 
-        self.engine = engine or DataQuerier.getEngine()
-        self.session = session or DataQuerier.getSession(self.engine)
+        if repository is None and is_mongo_repository(session):
+            repository = session
+        if repository is None and session is None and engine is None:
+            repository_options = {"version": getattr(model, "_project_data_version", None)}
+            if model is not None:
+                repository_options["split_revision"] = getattr(model, "_project_split_revision", None)
+            repository = get_project_repository(**repository_options)
+        self.repository = repository
+        if is_mongo_repository(repository):
+            self.engine = None
+            self.session = repository
+        else:
+            self.engine = engine or DataQuerier.getEngine()
+            self.session = session or DataQuerier.getSession(self.engine)
 
         self.model = model
         self.dataset_name = None
@@ -1154,6 +1176,11 @@ class DataQuerier:
         Returns:
             Engine: SQLAlchemy engine configured for PostgreSQL connection.
         """
+        backend = os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower()
+        if backend == "mongo":
+            return None
+        if backend not in {"postgres", "postgresql", "sql"}:
+            raise ValueError("PREDICTOR_DATA_BACKEND must be mongo or postgres")
         connect_url = URL.create(
             # drivername='postgresql+psycopg2',
             # username=os.getenv('DEV_QSAR_USER'),
@@ -1183,6 +1210,11 @@ class DataQuerier:
         Returns:
             Session: SQLAlchemy session object for executing queries.
         """
+        if is_mongo_repository(engine):
+            return engine
+        repository = get_project_repository()
+        if repository is not None:
+            return repository
         if engine is None:
             engine = DataQuerier.getEngine()
         Session = sessionmaker(bind=engine)
@@ -1198,6 +1230,8 @@ class DataQuerier:
         return user_id
 
     def ensure_session(self) -> Session:
+        if is_mongo_repository(self.repository):
+            return self.repository
         session = self.session
         try:
             # cheap no-op to force a DB round trip
@@ -1214,6 +1248,8 @@ class DataQuerier:
 
     @staticmethod
     def ensure_static_session(session):
+        if is_mongo_repository(session):
+            return session
         try:
             # cheap no-op to force a DB round trip
             session.execute(text("SELECT 1"))
@@ -1309,7 +1345,10 @@ class DataQuerier:
         try: 
             logging.debug(f"Loading model {self.model_id} from database")
             initializer: ModelInitializer = ModelInitializer()
-            model: Model = initializer.initModel(self.model_id)
+            if is_mongo_repository(self.repository):
+                model = initializer.initModel(self.model_id, repository=self.repository)
+            else:
+                model = initializer.initModel(self.model_id)
             logging.debug(f"Done loading model {self.model_id} from database")
             
             if model is None:
@@ -1327,66 +1366,57 @@ class DataQuerier:
             return model
         
         except Exception as e:
+            if is_mongo_repository(self.repository):
+                raise
             logging.error(f"Error retrieving model {self.model_id}: {e}")
             traceback.print_exc()
             return None
 
     def query_df_pv(self, external: bool=False, snapshot_id: int=4, duplicate_strategy: str="id_suffix") -> Optional[pd.DataFrame]:
-        """Query property values dataframe from the database using ExpDataGetter.
-        
-        Args:
-            external: If True, retrieves external dataset property values; if False, retrieves training dataset property values. Defaults to False.
-            snapshot_id: Database snapshot ID to use for query. Defaults to 4.
-            duplicate_strategy: How to handle duplicate property values - 'id_suffix' or 'keep_first'. Defaults to 'id_suffix'.
-        
-        Returns:
-            Optional[pd.DataFrame]: Property values dataframe with experimental data, or None if query fails.
-        """
         if external and self.df_pv_external is not None:
-            # If external df_pv already initialized, return it immediately
             return self.df_pv_external
+        elif external and getattr(self.model, "_external_source_records_unavailable", False):
+            return None
         elif external and self.dataset_name_external is not None:
-            # If external df_pv not already initialized and model has an external dataset, prepare to query it
             dataset_name = self.dataset_name_external
         elif external and self.dataset_name_external is None:
-            # If external df_pv not already initialized and model doesn't have an external dataset, return nothing
-            logging.debug("Provided model has no external dataset provided, skipping initialization of external df_pv\n\t(If this is not desired, set dataset_name_external on the DataQuerier object before running query_df_pv with external = True)")
+            logging.debug("Provided model has no external dataset provided, skipping initialization of external df_pv")
             return None
         elif not external and self.df_pv is not None:
-            # If df_pv already initialized, return it immediately
             return self.df_pv
         elif not external and self.dataset_name is not None:
-            # If df_pv not already initialized, prepare to query it from the dataset name
             dataset_name = self.dataset_name
         else:
-            # If none of the above cases occurred, there is some kind of error
             logging.error("Must set dataset_name on DataQuerier object prior to querying df_pv")
             return None
-        
+    
         try:
             logging.debug(f"Loading df_pv for {dataset_name} from database")
             edg = ExpDataGetter()
-            df_pv, _ = edg.get_mapped_property_values(self.ensure_session(), dataset_name, snapshot_id, duplicate_strategy=duplicate_strategy)
+            df_pv, _ = edg.get_mapped_property_values(
+                self.ensure_session(), dataset_name, snapshot_id, duplicate_strategy=duplicate_strategy
+            )
             logging.debug(f"Done loading df_pv for {dataset_name} from database")
-            
-            if df_pv is None:
-                logging.error(f"Failed to query df_pv for {dataset_name}")
-                return None
-            if df_pv.empty:
+    
+            if df_pv is None or df_pv.empty:
                 logging.warning(f"Query for df_pv for {dataset_name} returned empty dataframe")
                 return None
-
+    
             if external:
                 try:
-                    df_pv = df_pv[~df_pv.canon_qsar_smiles.isin(self.df_pv.canon_qsar_smiles)]
+                    if self.df_pv is not None and "canon_qsar_smiles" in self.df_pv.columns:
+                        df_pv = df_pv[~df_pv.canon_qsar_smiles.isin(self.df_pv.canon_qsar_smiles)]
                 except AttributeError:
                     logging.warning("Training dataset not initialized prior to external dataset, cannot trim external dataset")
                 self.df_pv_external = df_pv
             else:
                 self.df_pv = df_pv
+    
             return df_pv
-        
+    
         except Exception as e:
+            if is_mongo_repository(self.repository):
+                raise
             logging.error(f"Error retrieving df_pv for {dataset_name}: {e}")
             traceback.print_exc()
             return None
@@ -1402,6 +1432,9 @@ class DataQuerier:
         """
         if external and self.df_gmd_external is not None:
             # If external df_gmd already initialized, return it immediately
+            return self.df_gmd_external
+        elif external and getattr(self.model, "_external_source_records_unavailable", False):
+            self.df_gmd_external = self._embedded_external_mapping()
             return self.df_gmd_external
         elif external and self.dataset_name_external is not None:
             # If external df_gmd not already initialized and model has an external dataset, prepare to query it
@@ -1444,10 +1477,48 @@ class DataQuerier:
             return df_gmd
         
         except Exception as e:
+            if is_mongo_repository(self.repository):
+                raise
             logging.error(f"Error retrieving df_gmd: {e}")
             traceback.print_exc()
             return None
         
+    def _embedded_external_mapping(self):
+        """Use identities saved with a model whose raw external dataset is absent."""
+        aliases = {
+            "canon_qsar_smiles": ("canon_qsar_smiles", "canonicalSmiles", "ID", "id"),
+            "qsar_exp_prop_property_values_id_first": ("qsar_exp_prop_property_values_id_first", "exp_prop_id"),
+            "dtxcid": ("dtxcid", "cid"), "dtxsid": ("dtxsid", "sid"),
+            "casrn": ("casrn",), "preferred_name": ("preferred_name", "name"),
+            "smiles": ("smiles",), "mol_weight": ("mol_weight",),
+        }
+        frames = [getattr(self.model, name, None) for name in
+                  ("df_external", "df_preds_external", "df_dsstoxRecords_external")]
+        canonical = next((frame[next(column for column in aliases["canon_qsar_smiles"] if column in frame)]
+                          for frame in frames if isinstance(frame, pd.DataFrame)
+                          and not frame.empty
+                          and any(column in frame for column in aliases["canon_qsar_smiles"])), pd.Series(dtype=object))
+        mapped = pd.DataFrame({"canon_qsar_smiles": canonical}).reset_index(drop=True)
+        for field in aliases:
+            if field != "canon_qsar_smiles":
+                mapped[field] = None
+        # Chemical records are the saved identity mapping. Enriched predictions
+        # can supply fields (for example experimental IDs) missing from it.
+        for frame in (frames[2], frames[1], frames[0]):
+            if not isinstance(frame, pd.DataFrame):
+                continue
+            key = next((column for column in aliases["canon_qsar_smiles"] if column in frame), None)
+            if key is None:
+                continue
+            lookup = frame.dropna(subset=[key]).drop_duplicates(subset=[key]).set_index(key)
+            for field, candidates in aliases.items():
+                if field == "canon_qsar_smiles":
+                    continue
+                column = next((column for column in candidates if column in lookup), None)
+                if column is not None:
+                    mapped[field] = mapped[field].combine_first(mapped["canon_qsar_smiles"].map(lookup[column]))
+        return mapped
+
     def query_experimental_parameters(self) -> Optional[pd.DataFrame]:
         """Query database for experimental parameters.
         
@@ -1464,10 +1535,15 @@ class DataQuerier:
             from exp_prop.parameters p;
         """)
 
-        param_rows = self.ensure_session().execute(sql).mappings().all()
+        if is_mongo_repository(self.repository):
+            param_rows = [{"Field": p.get("name"), "Description": p.get("description")}
+                          for p in self.repository.rows("exp_prop.parameters")]
+        else:
+            param_rows = self.ensure_session().execute(sql).mappings().all()
         if not param_rows:
             logging.warning("No experimental parameters found in the database.")
-            return None
+            self.experimental_parameters = pd.DataFrame(columns=["Field", "Description"])
+            return self.experimental_parameters
 
         experimental_parameters = pd.DataFrame(param_rows)
         experimental_parameters["Field"] = experimental_parameters["Field"].apply(lambda x: ExcelFormatter.clean_col_titles(x))
@@ -1585,6 +1661,8 @@ class DataQuerier:
             summary_dict["External Dataset Name"] = [model.external_dataset_name]
             summary_dict["External Dataset Description"] = [model.external_dataset_description]
             summary_dict["nExternal"] = [model.num_external]
+            if getattr(model, "_external_source_records_unavailable", False) and self.df_pv_external is None:
+                summary_dict["External Experimental Records"] = ["Unavailable"]
         summary = pd.DataFrame(summary_dict)
 
         logging.debug(f"Finished building Cover Sheet from Model (model_id = {self.model_id})")
@@ -1776,25 +1854,52 @@ class DataQuerier:
         
         return records_df
     
+    # def query_external_records_df(self) -> pd.DataFrame:
+    #     """Query database for detailed experimental records for the external set.
+    #
+    #     Retrieves experimental property values and transforms them into a detailed records
+    #     dataframe with metadata, sources, and measurement details.
+    #
+    #     Returns:
+    #         pd.DataFrame: Records dataframe with experimental data, sources, and measurement details.
+    #     """
+    #     logging.debug(f"Building External Records from Model (model_id = {self.model_id})")
+    #
+    #     df_pv = self.query_df_pv(external=True)
+    #     if df_pv is None:
+    #         logging.debug(f"Skipping External Records for model (model_id = {self.model_id}), as df_pv_external is None")
+    #         return None
+    #     external_records_df = DataTransformer.get_records_df(df_pv)
+    #     logging.debug(f"Finished building External Records from Model (model_id = {self.model_id})")
+    #
+    #     return external_records_df
+    
     def query_external_records_df(self) -> pd.DataFrame:
-        """Query database for detailed experimental records for the external set.
-        
-        Retrieves experimental property values and transforms them into a detailed records
-        dataframe with metadata, sources, and measurement details.
-                
-        Returns:
-            pd.DataFrame: Records dataframe with experimental data, sources, and measurement details.
-        """
+        """Query database for detailed experimental records for the external set."""
         logging.debug(f"Building External Records from Model (model_id = {self.model_id})")
-        
+    
         df_pv = self.query_df_pv(external=True)
-        if df_pv is None:
-            logging.debug(f"Skipping External Records for model (model_id = {self.model_id}), as df_pv_external is None")
+        if df_pv is None or df_pv.empty:
+            logging.info(f"Skipping External Records for model (model_id = {self.model_id}), as df_pv_external is None or empty")
             return None
+    
         external_records_df = DataTransformer.get_records_df(df_pv)
+    
+        # If the external records are accidentally reduced to only identifiers, try
+        # enriching from the external mapped datapoints dataframe.
+        if external_records_df is not None and list(external_records_df.columns) == ["Exp Prop ID", "Canon QSAR SMILES"]:
+            df_gmd_external = self.query_df_gmd(external=True)
+            if df_gmd_external is not None and not df_gmd_external.empty:
+                external_records_df = external_records_df.merge(
+                    df_gmd_external,
+                    on="Canon QSAR SMILES",
+                    how="left",
+                    suffixes=("", "_drop"),
+                )
+                external_records_df = external_records_df.drop(columns=[c for c in external_records_df.columns if c.endswith("_drop")])
+    
         logging.debug(f"Finished building External Records from Model (model_id = {self.model_id})")
-        
-        return external_records_df
+        return external_records_df    
     
     def query_model_descriptors_df(self) -> pd.DataFrame:
         """Query database for model descriptors and their definitions.
@@ -1852,20 +1957,27 @@ class DataQuerier:
         model = self.query_model()
         df_gmd = self.query_df_gmd(external=False)
 
-        df_preds_training_cv = model.df_preds_training_cv.rename(columns={"canon_qsar_smiles": "id"})
+        df_preds_training_cv = self._prediction_values(model.df_preds_training_cv, df_gmd)
 
         training = pd.merge(model.df_training, df_gmd, left_on="ID", right_on="canon_qsar_smiles", how="left")
+
         training = pd.merge(training, df_preds_training_cv, left_on="ID", right_on="id", how="left", suffixes=("", "_drop"))
         training = training.drop(columns=[c for c in training.columns if c.endswith("_drop")])
 
+        #SDE code:
+        # training = pd.merge(training, df_preds_training_cv, left_on="ID", right_on="id", how="left")
+        # if model.df_preds_training_cv is None:
+        #     training["exp"] = training["Property"]
+
+        training = training.copy()   # defragments the DataFrame
         training["Set"] = "Training"
 
-        df_preds_test = model.df_preds_test.rename(columns={"canon_qsar_smiles": "id"})
+        df_preds_test = self._prediction_values(model.df_preds_test, df_gmd)
 
         test = pd.merge(model.df_prediction, df_gmd, left_on="ID", right_on="canon_qsar_smiles", how="left")
         test = pd.merge(test, df_preds_test, left_on="ID", right_on="id", how="left", suffixes=("", "_drop"))
         test = test.drop(columns=[c for c in test.columns if c.endswith("_drop")])
-
+        test = test.copy()   # defragments the DataFrame
         test["Set"] = "Test"
 
         temp = pd.concat([test, training], ignore_index=True)
@@ -1873,15 +1985,18 @@ class DataQuerier:
         if getattr(model, "df_external", None) is not None and model.df_external.any().any():
             df_gmd_external = self.query_df_gmd(external=True)
 
-            df_preds_external = model.df_preds_external.rename(columns={"canon_qsar_smiles": "id"})
+            df_preds_external = self._prediction_values(model.df_preds_external, df_gmd_external)
 
             external = pd.merge(model.df_external, df_gmd_external, left_on="ID", right_on="canon_qsar_smiles", how="left")
             external = pd.merge(external, df_preds_external, left_on="ID", right_on="id", how="left")
+            if getattr(model, "_external_source_records_unavailable", False):
+                external["exp"] = external["exp"].fillna(external["Property"])
 
             external["Set"] = "External"
 
             temp = pd.concat([temp, external], ignore_index=True)
-            temp.dropna(axis=0, subset=["exp", "pred"], inplace=True)
+            if not getattr(model, "_external_source_records_unavailable", False):
+                temp.dropna(axis=0, subset=["exp", "pred"], inplace=True)
 
         headers = model.embedding
         header_columns = {}
@@ -1906,6 +2021,15 @@ class DataQuerier:
         logging.debug(f"Finished building Model Descriptor Values from Model (model_id = {self.model_id})")
 
         return model_descriptor_values_df
+
+    @staticmethod
+    def _prediction_values(frame, mapped):
+        """Use dataset identities once when stored predictions already carry them."""
+        if frame is None:
+            return pd.DataFrame(columns=["id", "exp", "pred", "cv_fold"])
+        values = frame.rename(columns={"canon_qsar_smiles": "id"})
+        overlaps = [column for column in values if column in mapped.columns and column != "id"]
+        return values.drop(columns=overlaps)
     
     def query_training_cv_predictions_df(self) -> pd.DataFrame:
         """Query database for training set cross-validation predictions.
@@ -1919,9 +2043,11 @@ class DataQuerier:
         logging.debug(f"Building Training CV Predictions from Model (model_id = {self.model_id})")
 
         model = self.query_model()
+        if getattr(model, "df_preds_training_cv", None) is None:
+            return None
         df_gmd = self.query_df_gmd(external=False)
 
-        df_preds_training_cv = model.df_preds_training_cv.rename(columns={"canon_qsar_smiles": "id"})
+        df_preds_training_cv = self._prediction_values(model.df_preds_training_cv, df_gmd)
 
         temp = pd.merge(df_preds_training_cv, df_gmd, left_on="id", right_on="canon_qsar_smiles", how="left", suffixes=("", "_drop"))
         temp = temp.drop(columns=[c for c in temp.columns if c.endswith("_drop")])
@@ -1960,7 +2086,7 @@ class DataQuerier:
         model = self.query_model()
         df_gmd = self.query_df_gmd(external=False)
 
-        df_preds_test = model.df_preds_test.rename(columns={"canon_qsar_smiles": "id"})
+        df_preds_test = self._prediction_values(model.df_preds_test, df_gmd)
 
         temp = pd.merge(df_preds_test, df_gmd, left_on="id", right_on="canon_qsar_smiles", how="left", suffixes=("", "_drop"))
         temp = temp.drop(columns=[c for c in temp.columns if c.endswith("_drop")])
@@ -2052,9 +2178,11 @@ class DataQuerier:
         logging.debug(f"Building External Predictions from Model (model_id = {self.model_id})")
 
         model = self.query_model()
+        if model.df_preds_external is None:
+            return None
         df_gmd_external = self.query_df_gmd(external=True)
 
-        df_preds_external = model.df_preds_external.rename(columns={"canon_qsar_smiles": "id"})
+        df_preds_external = self._prediction_values(model.df_preds_external, df_gmd_external)
 
         temp = pd.merge(df_preds_external, df_gmd_external, left_on="id", right_on="canon_qsar_smiles", how="left", suffixes=("", "_drop"))
         temp = temp.drop(columns=[c for c in temp.columns if c.endswith("_drop")])
@@ -2125,7 +2253,10 @@ class DataQuerier:
             **ad_test_columns
         }
         external_predictions_df = pd.DataFrame(external_predictions_dict)
-        external_predictions_df.dropna(axis=0, subset=["Exp Prop ID", f"Observed ({model.unitsModel})", f"Predicted ({model.unitsModel})"], how="any", inplace=True)
+        required = [f"Observed ({model.unitsModel})", f"Predicted ({model.unitsModel})"]
+        if not getattr(model, "_external_source_records_unavailable", False):
+            required.insert(0, "Exp Prop ID")
+        external_predictions_df.dropna(axis=0, subset=required, how="any", inplace=True)
 
         logging.debug(f"Finished building External Predictions from Model (model_id = {self.model_id})")
 
@@ -2638,7 +2769,7 @@ class DataTransformer:
         Returns:
             pd.DataFrame: Records field names and descriptions from 'resources/records_field_descriptions.txt'.
         """
-        PROJECT_ROOT = os.getenv("PROJECT_ROOT")
+        PROJECT_ROOT = os.getenv("PROJECT_ROOT") or str(Path(__file__).resolve().parents[1])
         path_segments = [PROJECT_ROOT, "resources", "records_field_descriptions.txt"]
         records_field_descriptions_df = pd.read_csv(os.path.join(*path_segments), sep="\t")
         records_field_descriptions_df.columns = records_field_descriptions_df.columns.str.strip()
@@ -2670,7 +2801,7 @@ class DataTransformer:
         """
         model_descriptors_df = pd.DataFrame(results_dict["model_details"]["embedding"], columns=["Symbol"])
 
-        PROJECT_ROOT = os.getenv("PROJECT_ROOT")
+        PROJECT_ROOT = os.getenv("PROJECT_ROOT") or str(Path(__file__).resolve().parents[1])
         path_segments = [PROJECT_ROOT, "resources", "variable definitions.txt"]
         
         variable_definitions_df = pd.read_csv(os.path.join(*path_segments), sep="\t")
@@ -3733,135 +3864,234 @@ class ModelToExcel:
         return external_predictions
 
     def create_excel(
-            self,
-            x_col: str=None,
-            y_col: str=None,
-            chart_size_px: int=520,
-            pad_ratio: float=0.02,
-            integer_ticks: bool=True,
-            yx_offset_rows: int=3,
-            col_width_pad: int=6,
-            min_col_width: int=8,
-            subset_prediction_configs: Optional[List[Dict[str, Any]]]=None
-        ) -> None:
-        """Generate complete Excel workbook with all model summary sheets and charts.
-        
-        Orchestrates creation of the final Excel file by calling sheet methods in order, extracting
-        property metadata from the model, adding hyperlinks between related sheets, and writing the
-        final workbook to disk. Creates sheets for model summary, statistics, experimental records, 
-        descriptor definitions, descriptors used, predictions with charts, and optional external data.
-        
-        Args:
-            x_col: Column name for x-axis (observed values) in prediction plots. Defaults to 'Exp'.
-            y_col: Column name for y-axis (predicted values) in prediction plots. Defaults to 'Pred'.
-            chart_size_px: Square chart size in pixels for all prediction plots. Defaults to 520.
-            pad_ratio: Axis padding as fraction of data range. Defaults to 0.02 (2%).
-            integer_ticks: Use integer-based tick spacing on chart axes. Defaults to True.
-            yx_offset_rows: Empty rows between data and y=x reference line points. Defaults to 3.
-            col_width_pad: Extra padding to add to calculated column widths. Defaults to 6.
-            min_col_width: Minimum width for any column. Defaults to 8 characters.
-            subset_prediction_configs: List of configuration dictionaries for generating subset prediction sheets. Defaults to None.
-        """
+        self,
+        x_col: str=None,
+        y_col: str=None,
+        chart_size_px: int=520,
+        pad_ratio: float=0.02,
+        integer_ticks: bool=True,
+        yx_offset_rows: int=3,
+        col_width_pad: int=6,
+        min_col_width: int=8,
+        subset_prediction_configs: Optional[List[Dict[str, Any]]]=None
+    ) -> None:
         logging.info("Creating detailed Excel...")
         self.excel_path.parent.mkdir(parents=True, exist_ok=True)
+    
+
+        # Commenting out the fallback because it violates the new architecture:
+        # ModelToExcel should render only what it gets
+        # if the caller didn’t pass external_predictions_df, then no external sheet should be created
+        # it should not reach back into the model object and “discover” data
+
+        # Fallback: if external predictions were not explicitly populated on the
+        # ModelDataObjects, try to use the model's stored external predictions.
+        # if self.external_predictions_df is None and self.model is not None:
+        #     self.external_predictions_df = getattr(self.model, "df_preds_external", None)        
+    
         with pd.ExcelWriter(self.excel_path, engine="xlsxwriter") as writer:
             workbook = writer.book
             workbook.nan_inf_to_errors = True
-
+    
             logging.debug("Creating Cover Sheet...")
             self.cover_sheet(writer, self.cover_sheet_df)
-
+    
             logging.debug("Creating Statistics...")
             self.statistics(writer, self.statistics_df, self.model.is_binary)
-
+    
             logging.debug("Creating Records...")
-            df = self.records(writer, self.records_df, external=False, add_subtotals=self.add_subtotals, exclude_blank_columns=self.exclude_blank_columns, include_qc_columns=self.include_qc_columns, include_value_original=self.include_value_original)
-
+            self.records(writer, self.records_df, external=False,
+                add_subtotals=self.add_subtotals, exclude_blank_columns=self.exclude_blank_columns,
+                include_qc_columns=self.include_qc_columns, include_value_original=self.include_value_original,
+            )
+    
             logging.debug("Creating External Records...")
-            df = self.records(writer, self.external_records_df, external=True, add_subtotals=self.add_subtotals, exclude_blank_columns=self.exclude_blank_columns, include_qc_columns=self.include_qc_columns, include_value_original=self.include_value_original)
-
+            self.records(writer, self.external_records_df, external=True, add_subtotals=self.add_subtotals,
+                exclude_blank_columns=self.exclude_blank_columns,
+                include_qc_columns=self.include_qc_columns, include_value_original=self.include_value_original,
+            )
+    
             logging.debug("Creating Records Field Descriptions...")
-            df = self.records_field_descriptions(writer, self.records_field_descriptions_df)
-
+            self.records_field_descriptions(writer, self.records_field_descriptions_df)
+    
             logging.debug("Creating Model Descriptors...")
-            df = self.model_descriptors(writer, self.model_descriptors_df, add_subtotals=self.add_subtotals)
-
+            self.model_descriptors(writer, self.model_descriptors_df, add_subtotals=self.add_subtotals)
+    
             logging.debug("Creating Model Descriptor Values...")
-            df = self.model_descriptor_values(writer, self.model_descriptor_values_df, add_subtotals=self.add_subtotals)
-
+            self.model_descriptor_values(writer, self.model_descriptor_values_df, add_subtotals=self.add_subtotals)
+    
+            property_name = None
+            property_units = None
+            
+            # Get property name
             try:
-                property_name = self.model.propertyName if self.model is not None else self.cover_sheet_df["Property Name"].iloc[0] if not self.cover_sheet_df["Property Name"].empty else None
-                if "koc" in property_name.lower():
+                if self.model is not None and getattr(self.model, "propertyName", None):
+                    property_name = self.model.propertyName
+                elif (
+                    self.cover_sheet_df is not None
+                    and "Property Name" in self.cover_sheet_df.columns
+                    and not self.cover_sheet_df["Property Name"].empty
+                ):
+                    property_name = self.cover_sheet_df["Property Name"].iloc[0]
+            
+                if property_name and "koc" in property_name.lower(): #TODO: is this needed? should handle in DB
                     property_name = "log Koc"
-            except Exception as e:
+            except Exception:
                 property_name = None
+            
+            # Get property units
             try:
-                property_units = self.model.unitsModel if self.model is not None else self.cover_sheet_df["Property Units"].iloc[0] if not self.cover_sheet_df["Property Units"].empty else None
-            except Exception as e:
+                if self.model is not None and getattr(self.model, "unitsModel", None):
+                    property_units = self.model.unitsModel
+                elif (
+                    self.cover_sheet_df is not None
+                    and "Property Units" in self.cover_sheet_df.columns
+                    and not self.cover_sheet_df["Property Units"].empty
+                ):
+                    property_units = self.cover_sheet_df["Property Units"].iloc[0]
+            except Exception:
                 property_units = None
-
+    
             logging.debug("Creating Training CV Predictions...")
-            df = self.training_cv_predictions(writer, self.training_cv_predictions_df, add_subtotals=self.add_subtotals, x_col=x_col, y_col=y_col, chart_size_px=chart_size_px, pad_ratio=pad_ratio, integer_ticks=integer_ticks, yx_offset_rows=yx_offset_rows, col_width_pad=col_width_pad, min_col_width=min_col_width, property_name=property_name, property_units=property_units)
-
+            self.training_cv_predictions(
+                writer, self.training_cv_predictions_df,
+                add_subtotals=self.add_subtotals, x_col=x_col, y_col=y_col,
+                chart_size_px=chart_size_px, pad_ratio=pad_ratio,
+                integer_ticks=integer_ticks, yx_offset_rows=yx_offset_rows,
+                col_width_pad=col_width_pad, min_col_width=min_col_width,
+                property_name=property_name, property_units=property_units
+            )
+    
             logging.debug("Creating Test Set Predictions...")
-            df = self.test_set_predictions(writer, self.test_set_predictions_df, add_subtotals=self.add_subtotals, x_col=x_col, y_col=y_col, chart_size_px=chart_size_px, pad_ratio=pad_ratio, integer_ticks=integer_ticks, yx_offset_rows=yx_offset_rows, col_width_pad=col_width_pad, min_col_width=min_col_width, property_name=property_name, property_units=property_units)
-
-            if self.external_predictions_df is not None:
+            self.test_set_predictions(
+                writer, self.test_set_predictions_df,
+                add_subtotals=self.add_subtotals, x_col=x_col, y_col=y_col,
+                chart_size_px=chart_size_px, pad_ratio=pad_ratio,
+                integer_ticks=integer_ticks, yx_offset_rows=yx_offset_rows,
+                col_width_pad=col_width_pad, min_col_width=min_col_width,
+                property_name=property_name, property_units=property_units
+            )
+    
+            # Create External Predictions if we have any usable external source
+            if self.external_predictions_df is not None and not self.external_predictions_df.empty:
                 logging.debug("Creating External Predictions...")
-                df = self.external_predictions(writer, self.external_predictions_df, add_subtotals=self.add_subtotals, x_col=x_col, y_col=y_col, chart_size_px=chart_size_px, pad_ratio=pad_ratio, integer_ticks=integer_ticks, yx_offset_rows=yx_offset_rows, col_width_pad=col_width_pad, min_col_width=min_col_width, property_name=property_name, property_units=property_units)
-
+                self.external_predictions(
+                    writer, self.external_predictions_df,
+                    add_subtotals=self.add_subtotals, x_col=x_col, y_col=y_col,
+                    chart_size_px=chart_size_px, pad_ratio=pad_ratio,
+                    integer_ticks=integer_ticks, yx_offset_rows=yx_offset_rows,
+                    col_width_pad=col_width_pad, min_col_width=min_col_width,
+                    property_name=property_name, property_units=property_units
+                )
+    
             if subset_prediction_configs:
                 logging.debug("Creating subset prediction sheets...")
                 subset_dfs = self.subset_predictions_sheets(writer, subset_prediction_configs)
-
-            # logging.debug("Done creating detailed Excel!")
-            # logging.debug("Done with initial passthrough of all sheets!")
-
-            # Add Hyperlinks
+    
             logging.debug("Adding hyperlinks...")
             try:
-                ExcelFormatter.add_hyperlinks_to_sheet(writer, "Records", "Training CV Predictions", self.records_df, self.training_cv_predictions_df, has_subtotals=self.add_subtotals, source_has_superheaders=self.create_records_superheaders)
+                if self.training_cv_predictions_df is not None:
+                    ExcelFormatter.add_hyperlinks_to_sheet(
+                        writer, "Records", "Training CV Predictions",
+                        self.records_df, self.training_cv_predictions_df,
+                        has_subtotals=self.add_subtotals,
+                        source_has_superheaders=self.create_records_superheaders
+                    )
             except Exception as e:
                 logging.error(f"Error adding hyperlinks: {e}")
+    
             try:
-                ExcelFormatter.add_hyperlinks_to_sheet(writer, "Records", "Test Set Predictions", self.records_df, self.test_set_predictions_df, has_subtotals=self.add_subtotals, source_has_superheaders=self.create_records_superheaders)
+                ExcelFormatter.add_hyperlinks_to_sheet(
+                    writer, "Records", "Test Set Predictions",
+                    self.records_df, self.test_set_predictions_df,
+                    has_subtotals=self.add_subtotals,
+                    source_has_superheaders=self.create_records_superheaders
+                )
             except Exception as e:
                 logging.error(f"Error adding hyperlinks: {e}")
+    
             try:
-                ExcelFormatter.add_hyperlinks_to_sheet(writer, "Training CV Predictions", "Records", self.training_cv_predictions_df, self.records_df, has_subtotals=self.add_subtotals, target_has_superheaders=self.create_records_superheaders)
+                if self.training_cv_predictions_df is not None:
+                    ExcelFormatter.add_hyperlinks_to_sheet(
+                        writer, "Training CV Predictions", "Records",
+                        self.training_cv_predictions_df, self.records_df,
+                        has_subtotals=self.add_subtotals,
+                        target_has_superheaders=self.create_records_superheaders
+                    )
             except Exception as e:
                 logging.error(f"Error adding hyperlinks: {e}")
+    
             try:
-                ExcelFormatter.add_hyperlinks_to_sheet(writer, "Test Set Predictions", "Records", self.test_set_predictions_df, self.records_df, has_subtotals=self.add_subtotals, target_has_superheaders=self.create_records_superheaders)
+                ExcelFormatter.add_hyperlinks_to_sheet(
+                    writer, "Test Set Predictions", "Records",
+                    self.test_set_predictions_df, self.records_df,
+                    has_subtotals=self.add_subtotals,
+                    target_has_superheaders=self.create_records_superheaders
+                )
             except Exception as e:
                 logging.error(f"Error adding hyperlinks: {e}")
-            if self.external_records_df is not None:
+    
+            if self.external_records_df is not None and self.external_predictions_df is not None:
                 try:
-                    ExcelFormatter.add_hyperlinks_to_sheet(writer, "External Records", "External Predictions", self.external_records_df, self.external_predictions_df, has_subtotals=self.add_subtotals, target_has_superheaders=self.create_records_superheaders)
+                    ExcelFormatter.add_hyperlinks_to_sheet(
+                        writer, "External Records", "External Predictions",
+                        self.external_records_df, self.external_predictions_df,
+                        has_subtotals=self.add_subtotals,
+                        target_has_superheaders=self.create_records_superheaders
+                    )
                 except Exception as e:
                     logging.error(f"Error adding hyperlinks: {e}")
+    
                 try:
-                    ExcelFormatter.add_hyperlinks_to_sheet(writer, "External Predictions", "External Records", self.external_predictions_df, self.external_records_df, has_subtotals=self.add_subtotals, target_has_superheaders=self.create_records_superheaders)
+                    ExcelFormatter.add_hyperlinks_to_sheet(
+                        writer, "External Predictions", "External Records",
+                        self.external_predictions_df, self.external_records_df,
+                        has_subtotals=self.add_subtotals,
+                        target_has_superheaders=self.create_records_superheaders
+                    )
                 except Exception as e:
                     logging.error(f"Error adding hyperlinks: {e}")
+    
             if subset_prediction_configs:
                 for config in subset_prediction_configs:
                     try:
                         source_df = subset_dfs.get(config.get("sheet_name"))
                         target_df = self.records_df if config.get("source_set") in {"training", "test"} else self.external_records_df
-                        ExcelFormatter.add_hyperlinks_to_sheet(writer, config.get("sheet_name"), "Records", df_source=source_df, df_target=target_df, has_subtotals=self.add_subtotals, target_has_superheaders=self.create_records_superheaders)
+                        ExcelFormatter.add_hyperlinks_to_sheet(
+                            writer,
+                            config.get("sheet_name"),
+                            "Records",
+                            df_source=source_df,
+                            df_target=target_df,
+                            has_subtotals=self.add_subtotals,
+                            target_has_superheaders=self.create_records_superheaders
+                        )
                     except Exception as e:
                         logging.error(f"Error adding hyperlinks for subset sheet {config.get('sheet_name')}: {e}")
-            
+    
             logging.info(f"Done creating detailed Excel! (model_id = {self.model.modelId})\n\tFile: {self.excel_path}")
 
     def update_statistics(self, upload_to_db: bool=False, session: Optional[Session]=None, user_id: Optional[str]=None) -> dict[dict[str, float]]:
         """
         Update the statistics for the model and optionally upload to the database.
         """
-        if upload_to_db:
+        if session is None:
+            querier = getattr(self.model_data_object, "data_querier", None)
+            session = getattr(querier, "repository", None)
             if session is None:
-                session = DataQuerier.getSession(DataQuerier.getEngine())
+                session = get_project_repository()
+        if is_mongo_repository(session):
+            from db.mongo_model_data import get_model_statistics, update_model_statistics
+            previous = get_model_statistics(session, self.model.modelId)
+            updates = {name: self.statistics_df.at[0, name] for name in self.statistics_df
+                       if name not in {"nTraining", "nTest", "nExternal"}}
+            if upload_to_db:
+                update_model_statistics(session, self.model.modelId, updates)
+            return {name: {"old": previous.get(name), "new": value} for name, value in updates.items()}
+
+        if session is None:
+            session = DataQuerier.getSession(DataQuerier.getEngine())
+        if upload_to_db:
             if user_id is None:
                 user_id = DataQuerier.get_current_user_id()
 
@@ -4384,12 +4614,13 @@ def update_excel_summaries(username: str, model_ids: Optional[list[int]]=None, u
         # TODO: Implement logic to fetch all relevant model IDs
         pass
     
-    session = DataQuerier.getSession(DataQuerier.getEngine())
+    repository = get_project_repository()
+    session = repository if repository is not None else DataQuerier.getSession(DataQuerier.getEngine())
 
     for model_id in model_ids:
         logging.info(f"RUNNING EXCEL SUMMARY UPDATE FOR MODEL {model_id}")
         file_path = os.path.join(PROJECT_ROOT, "data", "excel_summaries", f"{model_id}_summary{unique_identifier}.xlsx")
-        mdo = ModelDataObjects(model_id=model_id)
+        mdo = ModelDataObjects(model_id=model_id, repository=repository)
         mte = ModelToExcel(mdo, file_path)
         if excel_arguments is None:
             excel_arguments = {}
@@ -4404,7 +4635,12 @@ def update_excel_summaries(username: str, model_ids: Optional[list[int]]=None, u
             continue
         
         if upload_to_db:
-            upload_or_update_model_file_in_db(file_bytes, username, model_id, 2, DataQuerier.ensure_static_session(session))
+            if is_mongo_repository(repository):
+                from db.mongo_model_data import store_model_file
+                store_model_file(repository, model_id, 2, file_bytes, filename=Path(file_path).name,
+                                 mime_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            else:
+                upload_or_update_model_file_in_db(file_bytes, username, model_id, 2, DataQuerier.ensure_static_session(session))
 
         logging.info(f"FINISHED RUNNING EXCEL SUMMARY UPDATE FOR MODEL {model_id}")
 
@@ -4587,11 +4823,11 @@ def update_models_in_db():
     model_ids = [
         # Physchem Models
         1065,  # HLC-XGB Martin 2024
-		1066,  # WS-XGB Martin 2024
-		1067,  # VP-XGB Martin 2024
-		1068,  # BP-XGB Martin 2024
-		1069,  # LogP-XGB Martin 2024
-		1070,  # MP-XGB Martin 2024
+        1066,  # WS-XGB Martin 2024
+        1067,  # VP-XGB Martin 2024
+        1068,  # BP-XGB Martin 2024
+        1069,  # LogP-XGB Martin 2024
+        1070,  # MP-XGB Martin 2024
         # Koc Models
         1763,  # Koc Tox-GCM Martin 2026
         1754,  # Koc Tox-RF Martin 2026

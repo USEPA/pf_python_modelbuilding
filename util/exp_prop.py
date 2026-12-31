@@ -1,4 +1,3 @@
-
 """
 Created on Aug 10, 2026
 
@@ -10,20 +9,20 @@ import json
 import logging
 from collections import defaultdict
 from statistics import median
+from html import escape
 
 from dotenv import load_dotenv
 from dominate import document
 from dominate.tags import *
-from urllib.parse import quote
 from dominate.util import raw
-from html import escape
 from starlette.responses import JSONResponse
 
-from report_creator_dict import get_formatted_value
+from report_creator_dict import get_formatted_value, fmt_val
 from model_service_common.config import get_env as _get_env
 from API_Utilities import SearchAPI
 from util.database_utilities import getSession
 from util.helpers import build_error_response
+from util.chemical_image_utils import resolve_report_image_src
 
 from sqlalchemy import text
 
@@ -35,7 +34,11 @@ PROJECT_ROOT = _get_env("PROJECT_ROOT")
 if not PROJECT_ROOT:
     raise ValueError("PROJECT_ROOT environment variable is not set")
 
-RESOLVER_API = _get_env('resolver.url', 'RESOLVER_API', default='http://resolver-api:8600/api/resolver')
+RESOLVER_API = _get_env(
+    "resolver.url",
+    "RESOLVER_API",
+    default="http://resolver-api:8600/api/resolver"
+)
 
 
 def write_results_to_json(data, filename="results.json"):
@@ -279,6 +282,7 @@ def build_selected_records_script(dataset_name=None, highlight_flagged_rows=True
             }}
         }});
     """)
+
 
 def build_html_style():
     return raw("""
@@ -525,66 +529,164 @@ def build_records_table_html(records, prop_name, prop_unit, dtxsid):
                             td("")
 
 
-def fetch_parameters_by_property_value_id(session, prop_value_ids):
-    if not prop_value_ids:
-        return {}
+def write_results_to_html(data, write_to_file=True, dataset_name=None,
+                          filename="chemical_properties.html", chemical=None):
+    if not PROJECT_ROOT:
+        raise ValueError("PROJECT_ROOT environment variable is not set")
 
-    param_sql = text("""
-        select
-            pv.fk_property_value_id,
-            u.abbreviation,
-            p.id as parameter_id,
-            p.name as parameter_name,
-            pv.value_text,
-            pv.value_point_estimate,
-            pv.value_min,
-            pv.value_max,
-            pv.value_error,
-            pv.value_qualifier
-        from exp_prop.parameter_values pv
-        join exp_prop.parameters p
-            on pv.fk_parameter_id = p.id
-        join exp_prop.units u
-            on pv.fk_unit_id = u.id
-        where pv.fk_property_value_id = any(:prop_value_ids)
-    """)
+    temp_dir = os.path.join(PROJECT_ROOT, "temp")
+    os.makedirs(temp_dir, exist_ok=True)
 
-    param_map = defaultdict(dict)
-    result = session.execute(param_sql, {"prop_value_ids": prop_value_ids})
+    file_path = os.path.join(temp_dir, filename)
+    doc = document(title="Chemical Property Table")
 
-    for row in result:
-        r = dict(row._mapping)
-        prop_value_id = r["fk_property_value_id"]
-        parameter_name = r["parameter_name"]
+    with doc.head:
+        meta(charset="utf-8")
+        style(build_html_style())
 
-        param_map[prop_value_id][parameter_name] = {
-            "parameter_id": r["parameter_id"],
-            "value_unit": r["abbreviation"],
-            "value_text": r["value_text"],
-            "value_point_estimate": r["value_point_estimate"],
-            "value_min": r["value_min"],
-            "value_max": r["value_max"],
-            "value_error": r["value_error"],
-            "value_qualifier": r["value_qualifier"],
+    with doc:
+        if dataset_name:
+            if not data:
+                p("No records found.")
+                if chemical is not None:
+                    addChemicalTable(chemical)
+            else:
+                first_dtxsid, chem = next(iter(data.items()))
+                first_prop_name, prop_info = next(iter(chem["properties"].items()))
+                records = prop_info.get("records", [])
+                prop_unit = prop_info.get("prop_unit", "")
+
+                h2(f"Raw experimental data for {first_prop_name} (dataset = {dataset_name})")
+
+                if chemical is not None:
+                    addChemicalTable(chemical)
+
+                build_records_table_html(records, first_prop_name, prop_unit, first_dtxsid)
+        else:
+            h2("Experimental data")
+            p("Click a property value to view the underlying records.")
+
+            prop_units = {}
+            for dtxsid, chem in data.items():
+                for prop_name, prop_info in chem.get("properties", {}).items():
+                    prop_units[prop_name] = prop_info.get("prop_unit") or ""
+
+            build_summary_table(data, prop_units)
+
+            h3("Selected Records")
+            div(id="detailPanel", _text="Click a value above to see its records.")
+            script(build_selected_records_script(dataset_name, False))
+
+    if write_to_file:
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.write(doc.render())
+        return file_path
+    return doc.render()
+
+
+def addChemicalTable(chemical):
+    with table(border="0", width="100%"):
+        with tbody():
+            with tr():
+                with td(valign="middle", width="170"):
+                    image_src = resolve_report_image_src(chemical, width=150, height=150)
+
+                    if not image_src or image_src == "N/A":
+                        div("No structure image", style="border: 2px solid black; padding: 10px;")
+                    else:
+                        title = "Structural image of " + fmt_val(chemical.get("chemId"), "chemical")
+                        img(
+                            src=image_src,
+                            alt=title,
+                            title=title,
+                            height=150,
+                            width=150,
+                            border="2",
+                        )
+
+                with td(valign="middle") as my_td:
+                    my_td += b("Preferred name:"), " " + fmt_val(chemical.get("name"), "N/A"), br()
+                    my_td += b("DTXSID:"), " " + fmt_val(chemical.get("sid"), "N/A"), br()
+                    my_td += b("DTXCID:"), " " + fmt_val(chemical.get("cid"), "N/A"), br()
+                    my_td += b("CASRN:"), " " + fmt_val(chemical.get("casrn"), "N/A"), br()
+
+                    average_mass = chemical.get("averageMass")
+                    if fmt_val(average_mass, ""):
+                        try:
+                            mass_text = "{:.2f}".format(float(average_mass))
+                        except (TypeError, ValueError):
+                            mass_text = fmt_val(average_mass, "N/A")
+                        my_td += b("Molecular weight:"), " " + mass_text, br()
+                    else:
+                        my_td += b("Molecular weight:"), " N/A", br()
+
+
+def get_exp_data(sids, properties=None, dataset_name=None):
+    from db.project_data_store import get_project_repository
+    session = get_project_repository()
+    if session is None:
+        session = getSession()
+    try:
+        return fetch_property_values_grouped_by_chemical(session, sids, dataset_name=dataset_name)
+    finally:
+        if hasattr(session, "close"):
+            session.close()
+
+
+def get_exp_data_response(identifiers, report_format="json", properties=None, dataset_name=None):
+    sids = []
+
+    if identifiers:
+        for identifier in identifiers:
+            try:
+                chemicals, code = SearchAPI.call_resolver_get(RESOLVER_API, identifier)
+                if not chemicals:
+                    continue
+
+                sid = (chemicals[0].get("chemical") or {}).get("sid")
+                sids.append(sid)
+
+            except Exception as exc:
+                logging.exception("Resolver lookup failed for identifier=%s", identifier)
+                return JSONResponse(
+                    build_error_response(
+                        identifier,
+                        "resolver_error",
+                        "Resolver lookup failed",
+                        str(exc)
+                    ),
+                    status_code=500,
+                )
+
+            if code != 200:
+                return JSONResponse(
+                    build_error_response(identifier, "not_found", f"Could not find {identifier}"),
+                    status_code=404,
+                )
+
+        data = get_exp_data(sids, properties, dataset_name=dataset_name)
+
+        output_file = write_results_to_json(data, "chemical_properties.json")
+        html_path = write_results_to_html(
+            data,
+            write_to_file=True,
+            dataset_name=dataset_name,
+            filename="chemical_properties.html"
+        )
+
+        return {
+            "json": output_file,
+            "html": html_path,
+            "data": data,
         }
-
-    return param_map
 
 
 def fetch_property_values(session, dtxcids, dataset_name=None):
-    """
-    Gets the property values where the pipe delimited dp.qsar_dtxcid matches the given dtxcids
-    If desired, can later filter to the ones where the dpc.dtxcid match as well (because if salts arent omitted it's possible the dpc records are for the salt and not the parent)
-    
-    """
-
-# Following qsar gets the records where the : 
-
     base_sql = """
         select distinct
             dp.qsar_exp_prop_property_values_id,
             x.cid as dtxcid, 
-            dpc.dtxcid as dtxcid_dpc, -- the dtxcid for the dpc is sometimes different
+            dpc.dtxcid as dtxcid_dpc,
             dpc.dtxsid as dtxsid_dpc,
             p.name_ccd as prop_name,
             'experimental' as prop_type,
@@ -634,22 +736,18 @@ def fetch_property_values(session, dtxcids, dataset_name=None):
     where_clauses = ["keep = true"]
     params = {"dtxcids": dtxcids}
 
-    if dataset_name: #if dataset provided just use data from that dataset
+    if dataset_name:
         where_clauses.append('d."name" = :dataset_name')
         params["dataset_name"] = dataset_name
-    else: #otherwise figure out the datasets to use based on the datasets_in_dashboard table look up
+    else:
         base_sql += """
         join qsar_datasets.datasets_in_dashboard did
             on did.fk_property_id = d.fk_property_id
         """
         where_clauses.append("d.id = did.fk_datasets_id")
 
-    # sql = base_sql + "\nwhere " + "\n  and ".join(where_clauses)
     sql = base_sql + "\nwhere " + "\n  and ".join(where_clauses) + "\norder by dpc.property_value"
 
-    
-    # print(sql)
-    
     result = session.execute(text(sql), params)
     return [dict(row._mapping) for row in result]
 
@@ -661,25 +759,71 @@ def is_prop_value_flagged(prop_value_id, pipe_delimited_ids):
     return str(prop_value_id) in ids
 
 
+def fetch_parameters_by_property_value_id(session, prop_value_ids):
+    if not prop_value_ids:
+        return {}
+
+    from db.project_data_store import is_mongo_repository
+    if is_mongo_repository(session):
+        from db.mongo_report_data import query_parameter_rows
+        rows = [{**row, "fk_property_value_id": row["prop_value_id"], "abbreviation": row["value_units"]}
+                for row in query_parameter_rows(session, prop_value_ids, require_unit=True)]
+    else:
+        rows = _fetch_parameter_rows_postgres(session, prop_value_ids)
+
+    param_map = defaultdict(dict)
+    for r in rows:
+        prop_value_id = r["fk_property_value_id"]
+        parameter_name = r["parameter_name"]
+        param_map[prop_value_id][parameter_name] = {
+            "parameter_id": r["parameter_id"],
+            "value_unit": r["abbreviation"],
+            "value_text": r["value_text"],
+            "value_point_estimate": r["value_point_estimate"],
+            "value_min": r["value_min"],
+            "value_max": r["value_max"],
+            "value_error": r["value_error"],
+            "value_qualifier": r["value_qualifier"]
+        }
+    return param_map
+
+
+def _fetch_parameter_rows_postgres(session, prop_value_ids):
+    param_sql = text("""
+        select
+            pv.fk_property_value_id,
+            u.abbreviation,
+            p.id as parameter_id,
+            p.name as parameter_name,
+            pv.value_text,
+            pv.value_point_estimate,
+            pv.value_min,
+            pv.value_max,
+            pv.value_error,
+            pv.value_qualifier
+        from exp_prop.parameter_values pv
+        join exp_prop.parameters p
+            on pv.fk_parameter_id = p.id
+        join exp_prop.units u
+            on pv.fk_unit_id = u.id
+        where pv.fk_property_value_id = any(:prop_value_ids)
+    """)
+
+    result = session.execute(param_sql, {"prop_value_ids": prop_value_ids})
+    return [dict(row._mapping) for row in result]
+
+
 def fetch_property_values_grouped_by_chemical(session, dtxcids, dataset_name=None, omit_if_dpc_dtxcid_not_match=False):
-    
     rows = fetch_property_values(session, dtxcids, dataset_name)
-    
+
     if omit_if_dpc_dtxcid_not_match:
-        rows = [row for row in rows if row["dtxcid_dpc"] in dtxcids]    
+        rows = [row for row in rows if row["dtxcid_dpc"] in dtxcids]
 
     prop_value_ids = list({
         row["prop_value_id"]
         for row in rows
         if row.get("prop_value_id") is not None
     })
-    
-    
-    # for row in rows:
-    #     print(row["dtxcid"])
-    
-    # print(json.dumps(rows,indent=4))
-    
 
     param_map = fetch_parameters_by_property_value_id(session, prop_value_ids)
 
@@ -695,9 +839,11 @@ def fetch_property_values_grouped_by_chemical(session, dtxcids, dataset_name=Non
         row["parameters"] = param_map.get(row["prop_value_id"], {})
         row["experimental_parameters_display"] = format_experimental_parameters(row.get("parameters", {}))
 
+        # Clean up bad direct_url which isnt a direct link to the record:
         if row.get("direct_url") == "https://ochem.eu/home/show.do":
             row["direct_url"] = None
 
+        # Precompute display fields to keep JS simple
         row["prop_value_display"] = get_formatted_value(
             row.get("prop_unit") == "Binary 0/1",
             row.get("prop_value"),
@@ -705,7 +851,9 @@ def fetch_property_values_grouped_by_chemical(session, dtxcids, dataset_name=Non
         )
         row["literature_source_display"] = row.get("brief_citation") or row.get("literature_source_name") or ""
 
-        temp[row["dtxcid"]][row["prop_name"]].append(row)
+        dtxcid = row["dtxcid"]
+        prop_name = row["prop_name"]
+        temp[dtxcid][prop_name].append(row)
 
     for dtxcid, props in temp.items():
         first_prop_records = next(iter(props.values()))
@@ -723,8 +871,7 @@ def fetch_property_values_grouped_by_chemical(session, dtxcids, dataset_name=Non
                 if isinstance(r.get("prop_value"), (int, float))
             ]
 
-            # TODO make a better method that handles the median based on the units (might need geometric median or handle binary differently)
-            med = median(numeric_values) if numeric_values else None 
+            med = median(numeric_values) if numeric_values else None
             prop_unit = records[0].get("prop_unit") if records else None
 
             chemicals[dtxcid]["properties"][prop_name] = {
@@ -734,161 +881,6 @@ def fetch_property_values_grouped_by_chemical(session, dtxcids, dataset_name=Non
             }
 
     return chemicals
-
-
-from report_creator_dict import fmt_val
-from util.chemical_image_utils import resolve_report_image_src
-
-
-def addChemicalTable(chemical):
-    with table(border="0", width="100%"):
-        with tbody():
-            with tr():
-                with td(valign="middle", width="170"):
-                    image_src = resolve_report_image_src(chemical, width=150, height=150)
-
-                    if not image_src or image_src == "N/A":
-                        div("No structure image", style="border: 2px solid black; padding: 10px;")
-                    else:
-                        title = "Structural image of " + fmt_val(chemical.get("chemId"), "chemical")
-                        img(
-                            src=image_src,
-                            alt=title,
-                            title=title,
-                            height=150,
-                            width=150,
-                            border="2",
-                        )
-
-                with td(valign="middle") as my_td:
-                    my_td += b("Preferred name:"), " " + fmt_val(chemical.get("name"), "N/A"), br()
-                    my_td += b("DTXSID:"), " " + fmt_val(chemical.get("sid"), "N/A"), br()
-                    my_td += b("DTXCID:"), " " + fmt_val(chemical.get("cid"), "N/A"), br()
-                    my_td += b("CASRN:"), " " + fmt_val(chemical.get("casrn"), "N/A"), br()
-
-                    average_mass = chemical.get("averageMass")
-                    if fmt_val(average_mass, ""):
-                        try:
-                            mass_text = "{:.2f}".format(float(average_mass))
-                        except (TypeError, ValueError):
-                            mass_text = fmt_val(average_mass, "N/A")
-                        my_td += b("Molecular weight:"), " " + mass_text, br()
-                    else:
-                        my_td += b("Molecular weight:"), " N/A", br()
-
-
-def write_results_to_html(data, write_to_file=True, dataset_name=None,
-                          filename="chemical_properties.html", chemical=None):
-    if not PROJECT_ROOT:
-        raise ValueError("PROJECT_ROOT environment variable is not set")
-
-    temp_dir = os.path.join(PROJECT_ROOT, "temp")
-    os.makedirs(temp_dir, exist_ok=True)
-
-    file_path = os.path.join(temp_dir, filename)
-    doc = document(title="Chemical Property Table")
-
-    with doc.head:
-        meta(charset="utf-8")
-        style(build_html_style())
-
-    with doc:
-        if dataset_name:
-            if not data:
-                p("No records found.")
-                if chemical is not None:
-                    addChemicalTable(chemical)
-            else:
-                first_dtxsid, chem = next(iter(data.items()))
-                first_prop_name, prop_info = next(iter(chem["properties"].items()))
-                records = prop_info.get("records", [])
-                prop_unit = prop_info.get("prop_unit", "")
-
-                h2(f"Raw experimental data for {first_prop_name}")
-
-                if chemical is not None:
-                    addChemicalTable(chemical)
-
-                build_records_table_html(records, first_prop_name, prop_unit, first_dtxsid)
-        else:
-            h2("Experimental data")
-            p("Click a property value to view the underlying records.")
-
-            prop_units = {}
-            for dtxsid, chem in data.items():
-                for prop_name, prop_info in chem.get("properties", {}).items():
-                    prop_units[prop_name] = prop_info.get("prop_unit") or ""
-
-            build_summary_table(data, prop_units)
-
-            h3("Selected Records")
-            div(id="detailPanel", _text="Click a value above to see its records.")
-            script(build_selected_records_script(dataset_name, False))
-
-    if write_to_file:
-        with open(file_path, "w", encoding="utf-8") as f:
-            f.write(doc.render())
-        return file_path
-    return doc.render()
-
-
-def get_exp_data_response(identifiers, report_format="json", properties=None, dataset_name=None):
-    RESOLVER_API = _get_env(
-        "resolver.url",
-        "RESOLVER_API",
-        default="http://resolver-api:8600/api/resolver"
-    )
-
-    sids = []
-
-    if identifiers:
-        for identifier in identifiers:
-            try:
-                chemicals, code = SearchAPI.call_resolver_get(RESOLVER_API, identifier)
-                if not chemicals:
-                    continue
-
-                sid = (chemicals[0].get("chemical") or {}).get("sid")
-                sids.append(sid)
-
-            except Exception as exc:
-                logging.exception("Resolver lookup failed for identifier=%s", identifier)
-                return JSONResponse(
-                    build_error_response(
-                        identifier,
-                        "resolver_error",
-                        "Resolver lookup failed",
-                        str(exc)
-                    ),
-                    status_code=500,
-                )
-
-            if code != 200:
-                return JSONResponse(
-                    build_error_response(identifier, "not_found", f"Could not find {identifier}"),
-                    status_code=404,
-                )
-
-        data = fetch_property_values_grouped_by_chemical(session, sids, dataset_name=dataset_name)
-
-        output_file = write_results_to_json(data, "chemical_properties.json")
-        html_path = write_results_to_html(
-            data,
-            write_to_file=True,
-            dataset_name=dataset_name,
-            filename="chemical_properties.html"
-        )
-
-        return {
-            "json": output_file,
-            "html": html_path,
-            "data": data,
-        }
-
-
-def get_exp_data(sids, properties=None, dataset_name=None):
-    session = getSession()
-    return fetch_property_values_grouped_by_chemical(session, sids, dataset_name=dataset_name)
 
 
 if __name__ == "__main__":

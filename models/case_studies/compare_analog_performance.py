@@ -8,6 +8,7 @@ from model_ws_db_utilities import getSession
 from sqlalchemy import text
 from sqlalchemy.orm.session import Session
 from typing import Any, Dict, List
+from db.project_data_store import is_mongo_repository
 
 def determine_analog_performance_continuous_external():
 
@@ -43,6 +44,9 @@ def fetch_binary_model_metrics_by_dataset(session: Session, dataset_name: str) -
     List[Dict[str, Any]]
         Rows with keys: id, created_at, method_name, variables, rmse_test, rmse_cv, rmse_external.
     """
+    if is_mongo_repository(session):
+        from db.mongo_case_study_data import model_metrics
+        return model_metrics(session, dataset_name, binary=True)
     sql = text("""
         select
           m.id,
@@ -100,6 +104,9 @@ def fetch_continuous_model_metrics_by_dataset(session: Session, dataset_name: st
     List[Dict[str, Any]]
         Rows with keys: id, created_at, method_name, variables, rmse_test, rmse_cv, rmse_external.
     """
+    if is_mongo_repository(session):
+        from db.mongo_case_study_data import model_metrics
+        return model_metrics(session, dataset_name)
     sql = text("""
         select
           m.id,

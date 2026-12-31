@@ -40,10 +40,12 @@ def export_models(model_ids):
     
     mi = mwdu.ModelInitializer()
     project_root = os.environ["PROJECT_ROOT"]
-    print(project_root)
+    os.makedirs(os.path.join(project_root, "model export"), exist_ok=True)
     
     for model_id in model_ids:
-        model = mi._init_model_from_postgres(model_id)
+        model = mi.init_model(model_id)
+        if model is None:
+            raise ValueError(f"Unknown model: {model_id}")
         pickle_path = os.path.join(project_root,"model export", f"{model_id}.pkl")
         with open(pickle_path, "wb") as f:
             pickle.dump(model, f, protocol=pickle.HIGHEST_PROTOCOL)

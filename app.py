@@ -9,7 +9,7 @@ Repository created 05/21/2021
 import io
 import logging
 import os
-from xgboost.dask import da
+
 
 os.environ.setdefault("PREDICTOR_MODEL_ARTIFACT_CACHE_ENABLED", "true")
 os.environ.setdefault("MODEL_ARTIFACT_CACHE_ENABLED", "true")
@@ -25,9 +25,11 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 from model_service_common.monitoring import install_monitoring
+from model_service_common.sentry import capture_model_exception, install_connexion_sentry, model_scope
 import util.get_model_file as gmf
+
 import util.fetch_tester_file as ftf
-from util.model_result_units import LOG_KOC_MODEL_IDS
+
 from util.helpers import (
     collect_model_details_for_metadata,
     make_predictdb_post_response,
@@ -83,6 +85,7 @@ options = SwaggerUIOptions(spec_path="/api/predictor_models/swagger.yaml",
                            swagger_ui_path="/api/predictor_models/swagger")
 app = connexion.AsyncApp(__name__, swagger_ui_options=options)
 install_monitoring(app, service_name="predictor_models")
+install_connexion_sentry(app, "predictor_models")
 app.add_middleware(
     CORSMiddleware,
     position=MiddlewarePosition.BEFORE_EXCEPTION,
@@ -111,7 +114,7 @@ def get_version():
 
 METADATA_MODEL_BUILD_YEARS = {
     **dict.fromkeys(range(1065, 1071), 2024),
-    **dict.fromkeys(LOG_KOC_MODEL_IDS, 2026),
+    **dict.fromkeys((1754, 1756, 1757, 1758, 1763), 2026),
 }
 METADATA_MODEL_IDS = tuple(METADATA_MODEL_BUILD_YEARS)
 
@@ -120,7 +123,8 @@ _metadata = None
 
 def get_metadata():
     global _metadata
-    if _metadata is None:
+    pinned_source = os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo" and bool(os.getenv("PREDICTOR_DATA_VERSION"))
+    if _metadata is None or pinned_source:
         model_ids = list(METADATA_MODEL_IDS)
         model_details_array = collect_model_details_for_metadata(model_ids)
         model_details_array = [
@@ -134,9 +138,9 @@ def get_metadata():
             version=get_version(),
             endpoints=model_details_array
         )
-        if len(model_details_array) == len(model_ids):
+        if len(model_details_array) == len(model_ids) and not pinned_source:
             _metadata = metadata
-        else:
+        elif len(model_details_array) != len(model_ids):
             logging.warning(
                 "Metadata endpoints incomplete; not caching response expected=%s actual=%s",
                 len(model_ids),
@@ -145,7 +149,6 @@ def get_metadata():
         return metadata
 
     return _metadata
-
 
 
 def get_file(type_id: int = None, model_id: int = None):
@@ -166,45 +169,58 @@ def get_file(type_id: int = None, model_id: int = None):
 
     try:
         raw_bytes, file_name, mime_type = gmf.fetch_model_file(model_id=model_id, type_id=type_id)
-    except FileNotFoundError as e:
-        return JSONResponse({"error": str(e)}, status_code=404)
-    except ValueError as e:
-        return JSONResponse({"error": str(e)}, status_code=400)
-    except Exception as e:
-        return JSONResponse({"error": f"Database error: {e}"}, status_code=500)
+    except (gmf.model_cache.ModelArtifactCacheUnavailableError, gmf.ProjectDataUnavailableError) as exc:
+        capture_model_exception(exc, model=model_id)
+        return JSONResponse({"error": "Model storage is temporarily unavailable"}, status_code=503)
+    except FileNotFoundError:
+        return JSONResponse({"error": "Model file not found"}, status_code=404)
+    except ValueError:
+        return JSONResponse({"error": "Invalid model file request"}, status_code=400)
+    except Exception as exc:
+        capture_model_exception(exc, model=model_id)
+        return JSONResponse({"error": "Could not retrieve model file"}, status_code=500)
 
     disposition = "attachment" if type_id == 2 else "inline"
     
     headers = {
         "Content-Disposition": f'{disposition}; filename="{file_name}"',
         "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff", #With nosniff, the browser must respect the given MIME type.
+        "X-Content-Type-Options": "nosniff", #With nosniff, the browser must respect the given MIME type- otherwise excel summary links wont always work as expected
     }
 
     return StreamingResponse(
         io.BytesIO(raw_bytes),
-        media_type=mime_type,
+        media_type=mime_type or "application/octet-stream", #TMM: the or statement is probably redundant
         headers=headers,
     )
 
 def predictDB_POST(body):
     """Automates prediction and AD for batch smiles using model in database"""
-    return make_predictdb_post_response(body)
+    model_id = body.get("model_id") if isinstance(body, dict) else None
+    with model_scope(model_id if type(model_id) is int else None, tag_transaction=True):
+        return make_predictdb_post_response(body)
 
 
 def predictDB(model_id, smiles=None, identifier=None, report_format='json'):
     """Automates prediction and AD for single smiles using model in database"""
-    return make_predictdb_response(
-        model_id=model_id,
-        smiles=smiles,
-        identifier=identifier,
-        report_format=report_format
-    )
+    with model_scope(model_id, tag_transaction=True):
+        return make_predictdb_response(
+            model_id=model_id,
+            smiles=smiles,
+            identifier=identifier,
+            report_format=report_format,
+        )
 
 
 def experimentalDB(identifier, report_format='json', dataset_name=None):
     """Gets experimental data from res_qsar postgres db"""
     return make_experimental_db_response(identifier, report_format, dataset_name) 
+
+
+def experimentalDB_legacy(identifier, report_format='json'):
+    """Keep the original service route for clients calling the service directly."""
+# TMM is this method needed? dataset_name is optional in experimentalDB method
+    return experimentalDB(identifier, report_format)
     
 
 def testerPage(file_name="default"):

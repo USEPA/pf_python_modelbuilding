@@ -2,6 +2,8 @@ import pandas as pd
 import math
 from typing import Dict, Optional
 import numpy as np
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+
 
 # class StatsConstants:
 #     COVERAGE = "Coverage"
@@ -19,6 +21,7 @@ import numpy as np
 #     R2_TRAINING = R2+TAG_TRAINING
 
 from util import predict_constants as pc
+from pandas.core.dtypes.common import is_categorical_dtype
 
 
 # Safe divisions (match Java behavior but avoid ZeroDivisionError)
@@ -101,12 +104,13 @@ def calculate_continuous_statistics(df: pd.DataFrame, mean_exp_training: float, 
     return model_statistic_values
 
 
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+
+
 
 def calculate_continuous_statistics_sklearn(
     df: pd.DataFrame,
-    mean_exp_training: float,
-    tag: str,
+    mean_exp_training: Optional[float] = None,
+    tag: str = "",
     ad_measure_final: Optional[str] = None
 ) -> Dict[str, float]:
 
@@ -128,10 +132,12 @@ def calculate_continuous_statistics_sklearn(
     # Standard sklearn R2
     r2 = r2_score(y_true, y_pred)
 
-    # Original Q2-style metric using training mean
-    ss = ((y_true - y_pred) ** 2).sum()
-    ss_total = ((y_true - mean_exp_training) ** 2).sum()
-    q2 = 1 - safe_div(ss, ss_total)
+    q2 = None
+    if mean_exp_training is not None:
+        # Original Q2-style metric using training mean
+        ss = ((y_true - y_pred) ** 2).sum()
+        ss_total = ((y_true - mean_exp_training) ** 2).sum()
+        q2 = 1 - safe_div(ss, ss_total)
 
     if ad_measure_final is None:
         coverage = safe_div(count_predicted, count_total)
@@ -147,17 +153,29 @@ def calculate_continuous_statistics_sklearn(
         pc.RMSE + tag: rmse,
     }
 
-    if tag == pc.TAG_TEST:
+    if tag == pc.TAG_TEST and q2 is not None:
         model_statistic_values[pc.Q2_TEST] = q2
     elif tag == pc.TAG_TRAINING:
         model_statistic_values[pc.R2_TRAINING] = r2
-    elif tag == pc.TAG_EXTERNAL:
+    elif tag == pc.TAG_EXTERNAL and q2 is not None:
         model_statistic_values[pc.Q2_EXTERNAL] = q2
 
     return model_statistic_values
 
 
 from sklearn.metrics import accuracy_score, recall_score, balanced_accuracy_score, confusion_matrix
+
+def calculate_statistics_sklearn(is_categorical, num_categories, df_predictions, tag, mean_exp_training=None, binary_cutoff=0.5):
+    
+    if is_categorical:
+        if num_categories is None or num_categories==2:
+            stats = calculate_binary_statistics_sklearn(df_predictions, binary_cutoff, tag)
+        elif num_categories==3:
+            stats = calculate_ternary_statistics_sklearn(df_predictions, tag)
+    else:
+        stats = calculate_continuous_statistics_sklearn(df_predictions, mean_exp_training, tag)        
+    return stats
+
 
 def calculate_binary_statistics_sklearn(
     df: pd.DataFrame,
@@ -221,11 +239,6 @@ def calculate_binary_statistics_sklearn(
     }
     
     
-from typing import Dict, Optional
-import numpy as np
-import pandas as pd
-from sklearn.metrics import accuracy_score, recall_score, balanced_accuracy_score
-
 def calculate_ternary_statistics_sklearn(
     df: pd.DataFrame,
     tag: str,

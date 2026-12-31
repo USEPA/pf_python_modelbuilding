@@ -1,0 +1,808 @@
+{
+  "date_utc": "2026-11-01",
+  "baseline_commit": "9608e6e0aaf2c4c28ac9ef8dca723579bcf03bbb",
+  "source": "Mongo predictor permanent pf_project_ collections",
+  "data_version": "qsar-20260506-20261030-v2",
+  "postgres_used": false,
+  "default_original_env": {
+    "backend_override": false,
+    "forbidden_attempts": 0,
+    "model_id": 1065,
+    "mongo_config": "original checkout .env",
+    "ok": true,
+    "postgres_environment": false,
+    "prediction_rows": 3,
+    "resolved_version": "qsar-20260506-20261030-v2",
+    "version_override": false
+  },
+  "offline_workflows": {
+    "tests": 146,
+    "suites": [
+      {
+        "suite": "project_data_store",
+        "tests": 25,
+        "failures": 0,
+        "errors": 0,
+        "skips": 0
+      },
+      {
+        "suite": "mongo_model_data",
+        "tests": 18,
+        "failures": 0,
+        "errors": 0,
+        "skips": 0
+      },
+      {
+        "suite": "mongo_training_data",
+        "tests": 16,
+        "failures": 0,
+        "errors": 0,
+        "skips": 0
+      },
+      {
+        "suite": "mongo_report_data",
+        "tests": 17,
+        "failures": 0,
+        "errors": 0,
+        "skips": 0
+      },
+      {
+        "suite": "mongo_runtime_fallback",
+        "tests": 12,
+        "failures": 0,
+        "errors": 0,
+        "skips": 0
+      },
+      {
+        "suite": "mongo_initializer_readers",
+        "tests": 7,
+        "failures": 0,
+        "errors": 0,
+        "skips": 0
+      },
+      {
+        "suite": "mongo_case_study_data",
+        "tests": 10,
+        "failures": 0,
+        "errors": 0,
+        "skips": 0
+      },
+      {
+        "suite": "mongo_split_data",
+        "tests": 13,
+        "failures": 0,
+        "errors": 0,
+        "skips": 0
+      },
+      {
+        "suite": "training_cv_cohort",
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skips": 0
+      },
+      {
+        "suite": "mongo_functional_workflows",
+        "tests": 14,
+        "failures": 0,
+        "errors": 0,
+        "skips": 0
+      },
+      {
+        "suite": "mongo_flask_runtime",
+        "tests": 9,
+        "failures": 0,
+        "errors": 0,
+        "skips": 0
+      }
+    ],
+    "network": "blocked"
+  },
+  "production_amd64_gate": {
+    "name": "models-regressions",
+    "time": "1.9035145430025295",
+    "tests": "85",
+    "failures": "0",
+    "errors": "0",
+    "skipped": "0"
+  },
+  "other_common_passing_tests": 110,
+  "live_models": [
+    {
+      "cache_enabled": false,
+      "event": "repository",
+      "external_services_allowed": false,
+      "sql_allowed": false,
+      "storage_writes_allowed": false,
+      "verified": true,
+      "version": "qsar-20260506-20261030-v2"
+    },
+    {
+      "cache_baseline_available": true,
+      "cache_baseline_matches": true,
+      "cache_baseline_rows": 3,
+      "category_count": null,
+      "descriptor_count": 15,
+      "event": "model",
+      "excel_bytes": 1481765,
+      "excel_created": true,
+      "excel_path": "/work/reports/model-1065.xlsx",
+      "excel_record_rows": 7138,
+      "metadata_complete": true,
+      "model_id": 1065,
+      "ok": true,
+      "prediction_finite": true,
+      "prediction_rows": 3,
+      "test_rows": 382,
+      "training_rows": 1526,
+      "version": "qsar-20260506-20261030-v2"
+    },
+    {
+      "cache_baseline_available": true,
+      "cache_baseline_matches": true,
+      "cache_baseline_rows": 3,
+      "category_count": null,
+      "descriptor_count": 18,
+      "event": "model",
+      "metadata_complete": true,
+      "model_id": 1066,
+      "ok": true,
+      "prediction_finite": true,
+      "prediction_rows": 3,
+      "test_rows": 1848,
+      "training_rows": 7393,
+      "version": "qsar-20260506-20261030-v2"
+    },
+    {
+      "cache_baseline_available": true,
+      "cache_baseline_matches": true,
+      "cache_baseline_rows": 3,
+      "category_count": null,
+      "descriptor_count": 19,
+      "event": "model",
+      "metadata_complete": true,
+      "model_id": 1067,
+      "ok": true,
+      "prediction_finite": true,
+      "prediction_rows": 3,
+      "test_rows": 688,
+      "training_rows": 2752,
+      "version": "qsar-20260506-20261030-v2"
+    },
+    {
+      "cache_baseline_available": true,
+      "cache_baseline_matches": true,
+      "cache_baseline_rows": 3,
+      "category_count": null,
+      "descriptor_count": 24,
+      "event": "model",
+      "metadata_complete": true,
+      "model_id": 1068,
+      "ok": true,
+      "prediction_finite": true,
+      "prediction_rows": 3,
+      "test_rows": 1381,
+      "training_rows": 5522,
+      "version": "qsar-20260506-20261030-v2"
+    },
+    {
+      "cache_baseline_available": true,
+      "cache_baseline_matches": true,
+      "cache_baseline_rows": 3,
+      "category_count": null,
+      "descriptor_count": 25,
+      "event": "model",
+      "metadata_complete": true,
+      "model_id": 1069,
+      "ok": true,
+      "prediction_finite": true,
+      "prediction_rows": 3,
+      "test_rows": 2909,
+      "training_rows": 11636,
+      "version": "qsar-20260506-20261030-v2"
+    },
+    {
+      "cache_baseline_available": true,
+      "cache_baseline_matches": true,
+      "cache_baseline_rows": 3,
+      "category_count": null,
+      "descriptor_count": 27,
+      "event": "model",
+      "metadata_complete": true,
+      "model_id": 1070,
+      "ok": true,
+      "prediction_finite": true,
+      "prediction_rows": 3,
+      "test_rows": 5811,
+      "training_rows": 23241,
+      "version": "qsar-20260506-20261030-v2"
+    },
+    {
+      "cache_baseline_available": true,
+      "cache_baseline_matches": true,
+      "cache_baseline_rows": 3,
+      "category_count": null,
+      "descriptor_count": 8,
+      "event": "model",
+      "excel_bytes": 1063556,
+      "excel_created": true,
+      "excel_path": "/work/reports/model-1754.xlsx",
+      "excel_record_rows": 6531,
+      "metadata_complete": true,
+      "model_id": 1754,
+      "ok": true,
+      "prediction_finite": true,
+      "prediction_rows": 3,
+      "test_rows": 165,
+      "training_rows": 661,
+      "version": "qsar-20260506-20261030-v2"
+    },
+    {
+      "cache_baseline_available": true,
+      "cache_baseline_matches": true,
+      "cache_baseline_rows": 3,
+      "category_count": null,
+      "descriptor_count": 8,
+      "event": "model",
+      "metadata_complete": true,
+      "model_id": 1756,
+      "ok": true,
+      "prediction_finite": true,
+      "prediction_rows": 3,
+      "test_rows": 165,
+      "training_rows": 661,
+      "version": "qsar-20260506-20261030-v2"
+    },
+    {
+      "cache_baseline_available": true,
+      "cache_baseline_matches": true,
+      "cache_baseline_rows": 3,
+      "category_count": null,
+      "descriptor_count": 19,
+      "event": "model",
+      "metadata_complete": true,
+      "model_id": 1757,
+      "ok": true,
+      "prediction_finite": true,
+      "prediction_rows": 3,
+      "test_rows": 165,
+      "training_rows": 661,
+      "version": "qsar-20260506-20261030-v2"
+    },
+    {
+      "cache_baseline_available": true,
+      "cache_baseline_matches": true,
+      "cache_baseline_rows": 3,
+      "category_count": null,
+      "descriptor_count": 8,
+      "event": "model",
+      "metadata_complete": true,
+      "model_id": 1758,
+      "ok": true,
+      "prediction_finite": true,
+      "prediction_rows": 3,
+      "test_rows": 165,
+      "training_rows": 661,
+      "version": "qsar-20260506-20261030-v2"
+    },
+    {
+      "cache_baseline_available": true,
+      "cache_baseline_matches": true,
+      "cache_baseline_rows": 3,
+      "category_count": null,
+      "descriptor_count": 86,
+      "event": "model",
+      "metadata_complete": true,
+      "model_id": 1763,
+      "ok": true,
+      "prediction_finite": true,
+      "prediction_rows": 3,
+      "test_rows": 165,
+      "training_rows": 661,
+      "version": "qsar-20260506-20261030-v2"
+    },
+    {
+      "checked_models": 11,
+      "errors": 0,
+      "event": "summary",
+      "ok": true,
+      "requested_models": 11,
+      "version": "qsar-20260506-20261030-v2"
+    }
+  ],
+  "live_api": [
+    {
+      "event": "api",
+      "ok": true,
+      "scenario": "single_prediction"
+    },
+    {
+      "event": "api",
+      "ok": true,
+      "rows": 2,
+      "scenario": "batch_prediction"
+    },
+    {
+      "bytes": 147267,
+      "event": "api",
+      "ok": true,
+      "scenario": "prediction_html"
+    },
+    {
+      "event": "api",
+      "groups": 1,
+      "ok": true,
+      "scenario": "experimental_json"
+    },
+    {
+      "bytes": 1804810,
+      "event": "api",
+      "ok": true,
+      "scenario": "model_excel_download"
+    },
+    {
+      "caches_enabled": false,
+      "event": "summary",
+      "forbidden_attempts": 0,
+      "ok": true,
+      "postgres_environment": false,
+      "source": "mongo"
+    }
+  ],
+  "live_algorithm_matrix": [
+    {
+      "event": "matrix_stage",
+      "stage": "mongo_source_connect"
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "bounded_native_source_and_five_folds"
+    },
+    {
+      "candidate_features": 8,
+      "dataset": "HLC v1 modeling",
+      "event": "source_sample",
+      "original_embedding": 15,
+      "source_cv_folds": 5,
+      "targets_unchanged": true,
+      "test_rows": 15,
+      "train_rows": 60,
+      "version": "qsar-20260506-20261030-v2"
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "continuous_reg"
+    },
+    {
+      "elapsed_seconds": 0.072,
+      "event": "matrix_job_passed",
+      "job": "continuous_reg",
+      "method": "reg",
+      "prediction_rows": 15,
+      "statistics_complete": true
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "continuous_rf"
+    },
+    {
+      "elapsed_seconds": 0.075,
+      "event": "matrix_job_passed",
+      "job": "continuous_rf",
+      "method": "rf",
+      "prediction_rows": 15,
+      "statistics_complete": true
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "continuous_knn"
+    },
+    {
+      "elapsed_seconds": 0.047,
+      "event": "matrix_job_passed",
+      "job": "continuous_knn",
+      "method": "knn",
+      "prediction_rows": 15,
+      "statistics_complete": true
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "continuous_xgb"
+    },
+    {
+      "elapsed_seconds": 0.068,
+      "event": "matrix_job_passed",
+      "job": "continuous_xgb",
+      "method": "xgb",
+      "prediction_rows": 15,
+      "statistics_complete": true
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "original_five_fold_cv"
+    },
+    {
+      "elapsed_seconds": 0.131,
+      "event": "matrix_job_passed",
+      "job": "original_five_fold_cv",
+      "prediction_rows": 60
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "ga_source_cv"
+    },
+    {
+      "elapsed_seconds": 0.485,
+      "event": "matrix_job_passed",
+      "job": "ga_source_cv",
+      "n_jobs": 1,
+      "selected_features": 2,
+      "source_cv": true
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "importance"
+    },
+    {
+      "elapsed_seconds": 0.129,
+      "event": "matrix_job_passed",
+      "job": "importance",
+      "selected_features": 4
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "rfe_source_cv"
+    },
+    {
+      "elapsed_seconds": 0.258,
+      "event": "matrix_job_passed",
+      "job": "rfe_source_cv",
+      "selected_features": 8,
+      "source_cv": true
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "sfs_source_cv"
+    },
+    {
+      "elapsed_seconds": 1.903,
+      "event": "matrix_job_passed",
+      "job": "sfs_source_cv",
+      "selected_features": 3,
+      "source_cv": true
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "outlier_iqr"
+    },
+    {
+      "diagnostic_rows": 60,
+      "elapsed_seconds": 0.01,
+      "esd_is_existing_robust_z_proxy": false,
+      "event": "matrix_job_passed",
+      "job": "outlier_iqr",
+      "method": "iqr",
+      "removed_rows": 1
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "outlier_hampel"
+    },
+    {
+      "diagnostic_rows": 60,
+      "elapsed_seconds": 0.009,
+      "esd_is_existing_robust_z_proxy": false,
+      "event": "matrix_job_passed",
+      "job": "outlier_hampel",
+      "method": "hampel",
+      "removed_rows": 1
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "outlier_robust_z"
+    },
+    {
+      "diagnostic_rows": 60,
+      "elapsed_seconds": 0.008,
+      "esd_is_existing_robust_z_proxy": false,
+      "event": "matrix_job_passed",
+      "job": "outlier_robust_z",
+      "method": "robust_z",
+      "removed_rows": 1
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "outlier_esd"
+    },
+    {
+      "diagnostic_rows": 60,
+      "elapsed_seconds": 0.008,
+      "esd_is_existing_robust_z_proxy": true,
+      "event": "matrix_job_passed",
+      "job": "outlier_esd",
+      "method": "esd",
+      "removed_rows": 1
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "ad_TEST Euclidean Distance Embedding Descriptors"
+    },
+    {
+      "elapsed_seconds": 0.096,
+      "event": "matrix_job_passed",
+      "inside": 15,
+      "job": "ad_TEST Euclidean Distance Embedding Descriptors",
+      "method": "TEST Euclidean Distance Embedding Descriptors",
+      "rows": 15
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "ad_TEST Euclidean Distance All Descriptors"
+    },
+    {
+      "elapsed_seconds": 0.022,
+      "event": "matrix_job_passed",
+      "inside": 15,
+      "job": "ad_TEST Euclidean Distance All Descriptors",
+      "method": "TEST Euclidean Distance All Descriptors",
+      "rows": 15
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "ad_TEST Fragment Counts"
+    },
+    {
+      "elapsed_seconds": 0.265,
+      "event": "matrix_job_passed",
+      "inside": 12,
+      "job": "ad_TEST Fragment Counts",
+      "method": "TEST Fragment Counts",
+      "rows": 15
+    },
+    {
+      "event": "matrix_stage",
+      "stage": "derived_logp_native_1069"
+    },
+    {
+      "elapsed_seconds": 24.189,
+      "event": "matrix_job_passed",
+      "job": "derived_logp_native_1069",
+      "rows": 6,
+      "source_model": 1069
+    },
+    {
+      "cache_off": true,
+      "coverage_remaining": "actual_external_KOCv1,classifier_source_discovery,publish_stats_files_API_are_separate_jobs",
+      "elapsed_seconds": 36.366,
+      "event": "matrix_passed",
+      "http_off": true,
+      "job_count": 17,
+      "jobs": [
+        "continuous_reg",
+        "continuous_rf",
+        "continuous_knn",
+        "continuous_xgb",
+        "original_five_fold_cv",
+        "ga_source_cv",
+        "importance",
+        "rfe_source_cv",
+        "sfs_source_cv",
+        "outlier_iqr",
+        "outlier_hampel",
+        "outlier_robust_z",
+        "outlier_esd",
+        "ad_TEST Euclidean Distance Embedding Descriptors",
+        "ad_TEST Euclidean Distance All Descriptors",
+        "ad_TEST Fragment Counts",
+        "derived_logp_native_1069"
+      ],
+      "pg_environment_removed": true,
+      "source_read_only": true,
+      "sql_attempts": 0
+    }
+  ],
+  "live_full_hlc_training_publication": {
+    "artifact_bytes": 1218566,
+    "artifact_mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "artifact_sha256": "5fb502a5cc34902444b56e65793f984f3467daa4c1e2d788a932432c3b8d853c",
+    "dataset": "HLC v1 modeling",
+    "descriptors": 15,
+    "event": "validation_passed",
+    "isolated_write_calls": 16,
+    "no_sql_cache_http": true,
+    "predictions_match": true,
+    "real_counter_unchanged": true,
+    "source_checks": {
+      "active": {
+        "count": 1,
+        "sha256": "e6707c9b4b252958ff55a23b38590d1381b67851c69aac928d297699e8b9e43a"
+      },
+      "contributors": {
+        "count": 7257,
+        "sha256": "e934a602dc6757473a69af41c534130d9521d3de4ef7f56af52c5ab9bb07dc91"
+      },
+      "dataset": {
+        "count": 1,
+        "sha256": "58b03aefd83b69d17c8502ffefbc985b379402e6d99e618259bd5c235d20321c"
+      },
+      "literature_sources": {
+        "count": 2,
+        "sha256": "b2d41d6fbb21b4f2b4cfcae3b23509b27c0a81ebe291042e8cecb9fbf61958c1"
+      },
+      "manifest": {
+        "count": 1,
+        "sha256": "6e746584eaced29316d037e6d78458eeb50100ae5291b27dd6b027c9b95e31cc"
+      },
+      "parameter_values": {
+        "count": 6933,
+        "sha256": "1c4b4690747431dc6baaa5d9efd523fde215498d0d23fc62dc9ed790b9da7553"
+      },
+      "points": {
+        "count": 1908,
+        "sha256": "39edc37427c3dbc7a4d969fdffe2d958544e77ff6a9839dc0aca8e701c8f1614"
+      },
+      "property_values": {
+        "count": 7257,
+        "sha256": "61fd3747c71561a4d90bfee73a125b17fa1fa625fca8f724ed5e53e41fb774ee"
+      },
+      "public_sources": {
+        "count": 3,
+        "sha256": "cf5d60b2581bd35d3313bff09e71267c59a4ceb93fca73c94b132827d7df8c98"
+      },
+      "real_counter": {
+        "count": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "source_chemicals": {
+        "count": 2786,
+        "sha256": "938164fb0f6475680c80ce8d63127aa185b1a557b19013b3e94d46c248a9706e"
+      },
+      "source_model": {
+        "count": 1,
+        "sha256": "b6a68d28b8b1026e39c7676f1280751c8feea0a5f01f57687b556196441630b0"
+      },
+      "source_model_bytes": {
+        "count": 1,
+        "sha256": "3258c79e1b02aff7145e64d064a379b8d250ca708da240a7c3c14390b9120b0a"
+      },
+      "source_statistics": {
+        "count": 16,
+        "sha256": "f45150be83429d0d7c28d532d124b4438870453b07de980ffa23a45d453fbc14"
+      },
+      "test_matrix": {
+        "count": 382,
+        "sha256": "cc253689c3130949eed6659e0426075f2c05c6f454eff12e45606e5d26be504a"
+      },
+      "training_matrix": {
+        "count": 1526,
+        "sha256": "ddf9630ab6b96d92c4f009dce4917dee9fd15c8383baf0597d2a53b2b7b45584"
+      }
+    },
+    "source_model": 1065,
+    "source_unchanged": true,
+    "temporary_collections_cleaned": true,
+    "temporary_model_id": "1764",
+    "test_rows": 382,
+    "training_rows": 1526,
+    "version": "qsar-20260506-20261030-v2"
+  },
+  "live_generated_splits": {
+    "cold_test_rows": 10,
+    "cold_train_rows": 50,
+    "deletion_tombstones": true,
+    "event": "summary",
+    "existing_readers_stay_pinned": true,
+    "forbidden_attempts": 0,
+    "inner_cv_folds": 5,
+    "isolated_write_calls": 19,
+    "ok": true,
+    "original_split_rows": {
+      "count": 19912,
+      "sha256": "006a225cd4fbb1bd2bed2b1fb5acd853e2c66e958dca9867b3677d09f9eee3df"
+    },
+    "real_split_head_unchanged": true,
+    "source_unchanged": true,
+    "stale_writer_rejected": true,
+    "temporary_collections_cleaned": true
+  },
+  "live_full_koc_v1_cv_external_excel": {
+    "cache_enabled": false,
+    "cv_folds": 5,
+    "cv_prediction_rows": 661,
+    "dataset": "KOC v1 modeling",
+    "event": "summary",
+    "excel_bytes": 1622788,
+    "external_dataset": "KOC v1 external",
+    "external_prediction_rows": 674,
+    "ok": true,
+    "postgres_attempts": 0,
+    "source_read_only": true,
+    "test_rows": 165,
+    "training_rows": 661
+  },
+  "runtime_image_digest": "sha256:fc8c39f903a060d5ca40cfe3938356aebd82171c8166cd1e9f23402c2c322d64",
+  "runtime_code": "current isolated checkout overlaid into a separate validation container",
+  "code_sha256": {
+    "app.py": "fb47d10e9ac83c33be08fff90cdef3e698a5523c44bd3ab8500be342c2abee62",
+    "app_flask.py": "ce3127873cf6dbaf45e5852f732d00f3d9cfe3c45ebab12a2a40c544217b07c3",
+    "applicability_domain/applicability_domain_utilities.py": "3c1612ee1e24a0c654ebe714015a4d7163f7d13a9ff62149e1a6719c568798b2",
+    "db/mongo_case_study_data.py": "74f72f1edf881baa08f3ad7c29405f053c4942fd478834d540d1ba9dc197865e",
+    "db/mongo_initializer_data.py": "24ccdc429ed32c8fb5bbd2332098d07ac5b4dab389d9e091df528e12f0e00309",
+    "db/mongo_model_data.py": "1a885ab191cc4d0ad4ccbd4803fc0bca617b8d4bdb0dab7b4ff4473066acf786",
+    "db/mongo_split_data.py": "98236a30526825880e2c1a303d0d421bfea495ffd8377e240e951601dcc574e0",
+    "db/project_data_store.py": "c80af8f31629006bb75092b2bb18bc7d7cfc81f3979966dd86492197de969d61",
+    "model_ws_db_utilities.py": "d681f2528dd0bfe974e3636fd673bb40a54f0d8241c9957f257d8314f8bcc5aa",
+    "model_ws_utilities.py": "216de9fbecb660efc12091480b6665462444c575ebf6e4dc9c76a3be5fb40e8b",
+    "models/EmbeddingFromImportance.py": "1298f1c1e296b606d3e0400e03c27f3e148cad3964f285dbe3d9c6ca9167af78",
+    "models/ModelBuilder.py": "c4f71461c48cf405a2198ec1079a0e8b4a312348dd3ee65167ee39eb9eee1ab5",
+    "models/ModelToExcel.py": "e0caa4c4d21600082488b4879be9011228265df683403ab37d97cb01755338c8",
+    "models/ModelToExcelRefactor.py": "e48b6f5a8fa2b7ed3c96c324c73ca96da9a8764d534d7ecaf09cba4b2a7b16af",
+    "models/RunDataset.py": "f7b9987e4952f14f58fc29ef0fd4b4e2a0e2a5fa6a9776597f9256c5303c05b0",
+    "models/case_studies/case_study_utilities.py": "c733909f7c00c64e35ab419a59bd791a53437c008b313857e80e50c0620c1745",
+    "models/case_studies/compare_analog_performance.py": "652e5ca85cc6e286881f436e3fe98f122d34b83f2c22faf446fa6cc1e14d3720",
+    "models/case_studies/run_case_studies1.py": "f5c8189c97f808ed1910db1a36523efd97e955820f99ea412d824b7e3e89304d",
+    "models/case_studies/run_model_building_db.py": "13dcd4247058be0ebc322e50a5fc93fa78ae0b006d0aa2b0ec28e4821a1fdeaf",
+    "models/db_utilities/dataset_utilities_db.py": "fdf2b0c04256dbeb99c2e9b5dc0e1c09153c8cd37923f1abfcdf0c2d50c613d2",
+    "models/db_utilities/splitting_generator_db.py": "9f7258a8b7ff14d23bbd1987d29bf1d77bcec7cdfa0289e4d375030dc2cbb179",
+    "models/genetic_optimizer_sklearn.py": "8bd7d733b191a351f5a10b13dbb13e412f23fc36f15b94efa34f85b243289558",
+    "scripts/verify_mongo_workflows.py": "7816d5f99d0434ffb81a86d242aebd5205f7abd958e95024742dd20dc60e095b",
+    "tests/test_mongo_case_study_data.py": "f141577877755cb7b8bf824ec2c06497a9910868db984b47a5d794ebe119e8ef",
+    "tests/test_mongo_flask_runtime.py": "0509fe43c6eb5ac57fae0691b84e0c009585de1f5dd763a77284edfff3a50e76",
+    "tests/test_mongo_functional_workflows.py": "26a974d7177aeae7359d5056ee2703d506d2ecb1eaf767360dfc0a1ab355d3d7",
+    "tests/test_mongo_initializer_readers.py": "13dff22f091f92f8c983513b3fc9e10e1889434324333ddc9d6dff5a215a6a77",
+    "tests/test_mongo_report_data.py": "1646867a611975c9e13053613d7ba03b1ea721a37617a6a878e3f365e72ffbf5",
+    "tests/test_mongo_split_data.py": "eb26b2653e64e20c92056b7156f95af4c6e41a308cb5c394e08338ef6f422764",
+    "tests/test_training_cv_cohort.py": "f29b74ed3a56272a9a0f695a32576990847dea76d38d3c9cad9777cc0fb1d30c",
+    "util/database_utilities.py": "480be5bf6e3c7a5a3823a6f70d2b037d424035519404bdc37acd5d49c621687b",
+    "util/export_models.py": "0de04291403eda91a0b0941336fe52d5e96aecac4ff2b416454774898275ff68"
+  },
+  "pre_existing_test_results_on_unchanged_baseline": [
+    {
+      "suite": "test_df_utilities_prepare.py",
+      "tests": 21,
+      "failures": 4,
+      "errors": 1,
+      "skips": 0,
+      "exit_code": 1
+    },
+    {
+      "suite": "test_df_utilities_remove.py",
+      "tests": 7,
+      "failures": 2,
+      "errors": 2,
+      "skips": 0,
+      "exit_code": 1
+    },
+    {
+      "suite": "test_df_utilities_load.py",
+      "tests": 8,
+      "failures": 4,
+      "errors": 0,
+      "skips": 0,
+      "exit_code": 1
+    },
+    {
+      "suite": "test_models_predict.py",
+      "tests": 6,
+      "failures": 0,
+      "errors": 6,
+      "skips": 0,
+      "exit_code": 1
+    },
+    {
+      "suite": "test_runtime_no_cache.py",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skips": 1,
+      "exit_code": 1
+    }
+  ],
+  "limitations": [
+    "KOC v2 external primary source/provenance is deferred by user; existing embedded external arrays remain available.",
+    "Legacy SQL repair/admin and obsolete ModelToExcelRefactor are outside normal Mongo training/reporting; explicit PostgreSQL remains available for migration/admin.",
+    "The existing ESD option is a robust-z proxy, not an implementation of statistical ESD; its definition was not changed.",
+    "Source live models are continuous; binary and ternary training/statistics/selection use bounded native-repository fixtures with real algorithms.",
+    "Old df_utilities suites fail identically on baseline (10 failures, 3 errors); six absent historical pickle fixtures cause six further errors and one optional-runtime skip. These are not counted as passing."
+  ]
+}

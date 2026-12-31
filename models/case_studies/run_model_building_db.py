@@ -37,6 +37,7 @@ import traceback
 from util.database_utilities import DatabaseUtilities
 from util.serialization_compat import serialize_model
 from model_service_common.postgres import postgres_connect_args
+from db.project_data_store import get_project_repository, is_mongo_repository
 
 from models import make_test_plots as mtp 
 
@@ -48,7 +49,7 @@ from models.EmbeddingFromImportance import perform_iterative_sequential_feature_
 
 from models.ModelToExcel import ModelToExcel, ModelDataObjects
 
-from StatsCalculator import calculate_continuous_statistics, calculate_binary_statistics_sklearn, calculate_ternary_statistics_sklearn
+from StatsCalculator import calculate_statistics_sklearn
 
 import models.db_utilities.dataset_utilities_db as du
 
@@ -85,6 +86,21 @@ from util import predict_constants as pc
 
 # PROJECT_ROOT=r"C:\Users\TMARTI02\OneDrive - Environmental Protection Agency (EPA)\0 python\modeling services\pf_python_modelbuilding"    
 PROJECT_ROOT = os.getenv("PROJECT_ROOT")
+
+
+class ExternalDatasetUnavailableError(ValueError):
+    """The configured external validation dataset is absent from the source."""
+
+
+def _external_dataset_details(session, dataset_name):
+    details = du.get_dataset_details(session, dataset_name)
+    if details is None:
+        version = getattr(session, "version", "PostgreSQL")
+        raise ExternalDatasetUnavailableError(
+            f"External dataset '{dataset_name}' is absent from source version '{version}'; "
+            "set external_dataset_name to an existing dataset or None to disable external validation"
+        )
+    return details
  
  
 @dataclass
@@ -991,19 +1007,23 @@ class ModelBuilder:
     #     return df_predictions_all, cv_stats  
     
     @staticmethod 
-    def predict(model, df, tag, is_binary):
+    def predict(model, df, tag, mean_exp_training=None, binary_cutoff=0.5):
         json_predictions = call_do_predictions_from_df(df, model)
         
         df_predictions = pd.read_json(StringIO(json_predictions), orient="records")
         
         # mean_exp_training = df_predictions["exp"].mean()
         # stats = calculate_continuous_statistics(df_predictions, mean_exp_training, tag)
+        num_categories = getattr(model, "num_categories", None)
         
-        if is_binary:
-            stats = calculate_binary_statistics_sklearn(df_predictions, 0.5, tag)
-        else:
-            mean_exp_training = df_predictions["exp"].mean()
-            stats = calculate_continuous_statistics(df_predictions, mean_exp_training, tag)
+        # cutoff = getattr(params, 'cutoff', getattr(params, 'classification_cutoff', 0.5))
+        
+        stats = calculate_statistics_sklearn(is_categorical=model.is_binary,
+                                                  num_categories=num_categories, 
+                                                  df_predictions=df_predictions, 
+                                                  mean_exp_training=mean_exp_training,
+                                                  binary_cutoff=binary_cutoff, tag=tag)
+        
     
         # logging.info("Done running predictions")
         return df_predictions, stats
@@ -1019,6 +1039,13 @@ class ModelBuilder:
     
                 df_training = df_cv_dict[i]["train"]
                 df_prediction = df_cv_dict[i]["pred"]
+                if df_training.empty or df_prediction.empty:
+                    raise ValueError(f"CV fold {i} has no training or validation rows in the retained training cohort")
+                if is_binary:
+                    required = set(range(num_categories or 2))
+                    observed = set(pd.to_numeric(df_training.iloc[:, 1], errors="coerce").dropna())
+                    if not required.issubset(observed):
+                        raise ValueError(f"CV fold {i} training data is missing classes {sorted(required - observed)}")
     
                 df_predictions = ModelBuilder.build_and_test_model2(
                     df_training.copy(),
@@ -1033,25 +1060,15 @@ class ModelBuilder:
         df_predictions_all = pd.concat(_fold_predictions(), ignore_index=True)
         
         # print_first_row(df_predictions_all)
-    
-        if is_binary and num_categories==2:
-            
-            # print(df_predictions_all)
-            
-            cv_stats = calculate_binary_statistics_sklearn(
-                df_predictions_all, 0.5, "_CV_Training"
-            )
-        elif is_binary and num_categories==3:
-            cv_stats = calculate_ternary_statistics_sklearn(
-                df_predictions_all, "_CV_Training"
-            )
-            
-        else:
-            mean_exp_training = df_predictions_all["exp"].mean()
-            cv_stats = calculate_continuous_statistics(
-                df_predictions_all, mean_exp_training, "_CV_Training"
-            )
-    
+        
+        cutoff = getattr(params, 'cutoff', getattr(params, 'classification_cutoff', 0.5))
+        
+        #dont pass mean_exp_training since q2 not relevant for CV calculations
+        
+        cv_stats = calculate_statistics_sklearn(is_categorical=is_binary,
+                                                  num_categories=num_categories, 
+                                                  df_predictions=df_predictions_all, 
+                                                  binary_cutoff=cutoff, tag="_CV_Training")
         logging.info("Done running CV calculations")
         return df_predictions_all, cv_stats
             
@@ -1103,19 +1120,21 @@ class ModelBuilder:
     
         # calculate stats for test set
         
-        if model.is_binary and model.num_categories==2:
-            test_stats = calculate_binary_statistics_sklearn(df_predictions_test, 0.5, "_Test")
-            training_stats = calculate_binary_statistics_sklearn(df_predictions_training, 0.5, "_Training")
+        cutoff = getattr(params, 'cutoff', getattr(params, 'classification_cutoff', 0.5))
 
-        elif model.is_binary and model.num_categories==3:
-            test_stats = calculate_ternary_statistics_sklearn(df_predictions_test, "_Test")
-            training_stats = calculate_ternary_statistics_sklearn(df_predictions_training, "_Training")
+        mean_exp_training = df_training["Property"].mean()
+        training_stats = calculate_statistics_sklearn(is_categorical=model.is_binary,
+                                                      num_categories=model.num_categories, 
+                                                      df_predictions=df_predictions_training, 
+                                                      mean_exp_training=mean_exp_training, 
+                                                      binary_cutoff=cutoff, tag="_Training")
+        
+        test_stats = calculate_statistics_sklearn(is_categorical=model.is_binary,
+                                                  num_categories=model.num_categories, 
+                                                  df_predictions=df_predictions_test, 
+                                                  mean_exp_training=mean_exp_training,
+                                                  binary_cutoff=cutoff, tag="_Test")
 
-        else:
-            mean_exp_training = df_training["Property"].mean()
-            test_stats = calculate_continuous_statistics(df_predictions_test, mean_exp_training, "_Test")        
-            training_stats = calculate_continuous_statistics(df_predictions_training, mean_exp_training, "_Training")
-                
         return df_predictions_training, df_predictions_test, training_stats, test_stats, model
                 
         # logging.info(f"MAE_TEST = {test_stats['MAE_Test']:.3f}")
@@ -1170,7 +1189,16 @@ class EmbeddingGenerator:
         return embedding
 
 
-def getEngine():
+def _data_backend(backend=None):
+    value = (backend or os.getenv("PREDICTOR_DATA_BACKEND", "mongo")).strip().lower()
+    if value not in {"mongo", "postgres"}:
+        raise ValueError("PREDICTOR_DATA_BACKEND must be mongo or postgres")
+    return value
+
+
+def getEngine(backend=None):
+    if _data_backend(backend) == "mongo":
+        return None
     connect_url = URL.create(
         drivername='postgresql+psycopg2',
         username=os.getenv('POSTGRES_USER'),
@@ -1184,8 +1212,12 @@ def getEngine():
     return engine
 
 
-def getSession():
-    engine = getEngine()
+def getSession(backend=None, repository=None, version=None):
+    if repository is not None:
+        return repository
+    if _data_backend(backend) == "mongo":
+        return get_project_repository(backend="mongo", version=version)
+    engine = getEngine(backend="postgres")
     Session = sessionmaker(bind=engine)
     session = Session()
     return session
@@ -1807,13 +1839,22 @@ def runAD(df_training, df_prediction, params, embedding, df_predictions, ad_meas
     # print(df_outside,"\n")
 
     # Compute statistics using the provided functions
+    cutoff = getattr(params, 'cutoff', getattr(params, 'classification_cutoff', 0.5))
+    stats_inside = calculate_statistics_sklearn(is_categorical=is_binary, 
+                                                num_categories=num_categories, 
+                                                df_predictions=df_inside, 
+                                                tag=tag, 
+                                                binary_cutoff=cutoff)
+    
+    stats_outside = calculate_statistics_sklearn(is_categorical=is_binary, 
+                                                num_categories=num_categories, 
+                                                df_predictions=df_outside, 
+                                                tag=tag, 
+                                                binary_cutoff=cutoff)
+
+
     
     if is_binary and num_categories == 2:
-        cutoff = getattr(params, 'cutoff', getattr(params, 'classification_cutoff', 0.5))
-
-        stats_inside = calculate_binary_statistics_sklearn(df_inside, cutoff=cutoff, tag=tag)
-        stats_outside = calculate_binary_statistics_sklearn(df_outside, cutoff=cutoff, tag=tag)
-        
         ba_inside = stats_inside.get(pc.BALANCED_ACCURACY + tag, float('nan'))
         ba_outside = stats_outside.get(pc.BALANCED_ACCURACY + tag, float('nan'))
         ba_ratio = safe_div(ba_inside, ba_outside)
@@ -1827,10 +1868,6 @@ def runAD(df_training, df_prediction, params, embedding, df_predictions, ad_meas
         }
 
     elif is_binary and num_categories == 3:
-        
-        stats_inside = calculate_ternary_statistics_sklearn(df_inside, tag=tag)
-        stats_outside = calculate_ternary_statistics_sklearn(df_outside, tag=tag)
-        
         ba_inside = stats_inside.get(pc.BALANCED_ACCURACY + tag, float('nan'))
         ba_outside = stats_outside.get(pc.BALANCED_ACCURACY + tag, float('nan'))
         ba_ratio = safe_div(ba_inside, ba_outside)
@@ -1844,22 +1881,8 @@ def runAD(df_training, df_prediction, params, embedding, df_predictions, ad_meas
         }
         
     else:
-        # Mean of training exp for Q2/R2 in continuous stats
-        mean_exp_training = float('nan')  # not needed for calculating MAE inside and outside
-
-        # calculate_continuous_statistics raises if no valid predictions; handle gracefully
-        try:
-            stats_inside = calculate_continuous_statistics(df_inside, mean_exp_training=mean_exp_training, tag=tag)
-            mae_inside = stats_inside.get(pc.MAE + tag, float('nan'))
-        except Exception:
-            mae_inside = float('nan')
-
-        try:
-            stats_outside = calculate_continuous_statistics(df_outside, mean_exp_training=mean_exp_training, tag=tag)
-            mae_outside = stats_outside.get(pc.MAE + tag, float('nan'))
-        except Exception:
-            mae_outside = float('nan')
-
+        mae_inside = stats_inside.get(pc.MAE + tag, float('nan'))
+        mae_outside = stats_outside.get(pc.MAE + tag, float('nan'))
         mae_ratio = safe_div(mae_outside, mae_inside)
 
         stats = {
@@ -1911,6 +1934,7 @@ def add_log_p_martin_columns(
     cross_validate,
     df_cv_dict=None,
     df_external=None,
+    repository=None,
 ):
     """
     Adds LOGP_Martin descriptors to training, prediction, and external dataframes.
@@ -1935,7 +1959,7 @@ def add_log_p_martin_columns(
         def _add_columns(frame):
             if frame is None:
                 return None
-            return add_mp(frame, model_id, pred_name)
+            return add_mp(frame, model_id, pred_name, repository=repository)
 
         df_training = _add_columns(df_training)
         df_prediction = _add_columns(df_prediction)
@@ -1953,6 +1977,8 @@ def add_log_p_martin_columns(
 
 
 def add_source_chemical_info(df_pred, df_dps):
+    if df_pred is None:
+        return None
     df_pred.rename(columns={'id':'canon_qsar_smiles'}, inplace=True)
     df_pred = df_pred.merge(df_dps, on='canon_qsar_smiles', how='left')
     df_pred.rename(columns={'qsar_exp_prop_property_values_id_first':'exp_prop_id'}, inplace=True)
@@ -1988,19 +2014,20 @@ def write_prediction_csvs(df_pred_test, df_pred_ext, folder_path):
         df_pred_ext.to_csv(prediction_csv_path, index=False)
 
 
-def write_plots(df_pred_test, model, df_pred_cv, folder_path):
-    if df_pred_cv is not None:
-        mpsTraining = df_pred_cv.to_dict(orient='records') # use CV values so the predictions are fair estimates (exp values wont change from training set)
-        mpsTest = df_pred_test.to_dict(orient='records')
-        filePathOutHistogram = os.path.join(folder_path, "histogram.png")
-        mtp.generateHistogram2(filePathOutHistogram, model.propertyName, model.unitsModel, mpsTraining, mpsTest, seriesNameTrain="Training Set", seriesNameTest="Test Set")
+def write_plots(df_pred_test, model, df_pred_cv, folder_path, df_pred_training=None):
+    training = df_pred_cv if df_pred_cv is not None else df_pred_training
+    mpsTraining = training.to_dict(orient='records') if training is not None else []
+    mpsTest = df_pred_test.to_dict(orient='records')
+    filePathOutHistogram = os.path.join(folder_path, "histogram.png")
+    training_label = "Training Set (CV)" if df_pred_cv is not None else "Training Set"
+    mtp.generateHistogram2(filePathOutHistogram, model.propertyName, model.unitsModel, mpsTraining, mpsTest, seriesNameTrain=training_label, seriesNameTest="Test Set")
     
     if not model.is_binary:
         filePathOutScatter = os.path.join(folder_path, "scatter_plot.png")
         title = "Prediction results for " + model.propertyName
         mtp.generateScatterPlot2(filePathOut=filePathOutScatter, title=title, unitName=model.unitsModel, 
             mpsTraining=mpsTraining, mpsTest=mpsTest, 
-            seriesNameTrain="Training Set (CV)", seriesNameTest="Test Set")
+            seriesNameTrain=training_label, seriesNameTest="Test Set")
 
 
 def get_identifier(unique_identifier, test_stats, ext_stats):
@@ -2074,6 +2101,8 @@ def build_output_subfolder(params, folder_embedding=None, logp_columns=None, inc
 
 @staticmethod
 def ensure_session(session):
+    if is_mongo_repository(session):
+        return session
     try:
         # cheap no-op to force a DB round trip
         session.execute(text("SELECT 1"))
@@ -2083,7 +2112,7 @@ def ensure_session(session):
             session.close()
         except Exception:
             pass
-        return getSession()
+        return getSession(backend="postgres")
 
 @staticmethod
 def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None, cross_validate=True,
@@ -2091,7 +2120,8 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
                 descriptor_set_name="WebTEST-default", splitting_name="RND_REPRESENTATIVE",
                 ad_measure_model=None, add_LOGP_Martin=False, logp_columns=None, write_to_db=False, user="tmarti02",
                 unique_identifier=None, append_to_models_folder="", subfolder=None, save_initial_dfs=False,
-                outlier_filter_methods=None, include_feature_count_in_subfolder=False):
+                outlier_filter_methods=None, include_feature_count_in_subfolder=False,
+                backend=None, repository=None, data_version=None, external_dataset_name="auto"):
     # TODO: reg model using descriptors from XGB or RF model
     # TODO: gcm model that uses reg with fragment descriptors such that it deletes rows with less than 3 instances and the associated rows
     # TODO does add the LOGP predicted from my LOGP model improve the results?
@@ -2102,7 +2132,7 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
     
     try:
         # engine = getEngine()
-        session = getSession()
+        session = getSession(backend=backend, repository=repository, version=data_version)
         
         # ml = ModelLoader(session)
 
@@ -2255,7 +2285,9 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
         df_prediction_ext = None
         dataset_name_ext = None
         
-        if dataset_name == 'KOC v1 modeling' or dataset_name == 'KOC v2 modeling':
+        if dataset_name == 'KOC v1 modeling':
+            dataset_name_ext = 'KOC v1 external'
+        elif dataset_name == 'KOC v2 modeling':
             dataset_name_ext = 'KOC v2 external'
             # dataset_name_ext = 'Koc eChemPortal v1'
         elif dataset_name == 'ECOTOX_2024_12_12_96HR_Fish_LC50_v3a modeling':
@@ -2269,8 +2301,10 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
         elif dataset_name == 'exp_prop_RBIODEG_RIFM_CHEMREG':
             dataset_name_ext = 'exp_prop_RBIODEG_301F v1 modeling' # use ECHA data as external set to see if works ok
 
+        if external_dataset_name != "auto":
+            dataset_name_ext = external_dataset_name
         if dataset_name_ext is not None:
-            dataset_description_ext = du.get_dataset_details(session, dataset_name_ext).get('dataset_description')
+            dataset_description_ext = _external_dataset_details(session, dataset_name_ext).get('dataset_description')
             df_prediction_ext = du.get_instances_excluding(session, dataset_name_ext, dataset_name, descriptor_set_name)
             df_external = df_prediction_ext.copy()
 
@@ -2283,10 +2317,12 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
         
         # print(json.dumps( smiles_to_key_training, indent = 4))
     
-        df_cv_dict = None 
+        df_cv_dict = None
+        cv = 5
         
         if cross_validate:  # TODO we should probably always run these calculations
             df_cv_dict = du.get_training_cv_instances(session, dataset_name, descriptor_set_name)
+            df_cv_dict = du.filter_training_cv_cohort(df_training, df_cv_dict) #TODO: how does this alter df_cv_dict? this method is new...
             X, y, cv, feature_cols = du.make_cv_for_base_training(df_training, df_cv_dict, "ID", "Property")  # get cv for use in RFE and SFS so that will use CV folds as the final stat reported as RMSE_CV_TRAINING
 
         # --- XGB feature-name sanitization ---
@@ -2302,7 +2338,8 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
                 df_prediction,
                 cross_validate,
                 df_cv_dict,
-                df_external=df_prediction_ext
+                df_external=df_prediction_ext,
+                repository=session if is_mongo_repository(session) else None,
             )
             df_external = df_prediction_ext.copy() if df_prediction_ext is not None else None
 
@@ -2368,7 +2405,7 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
             logging.info(f"Before FS, previous embedding has {len(model.embedding)} descriptors: {model.embedding}")
             
             if params.run_rfe:
-                run_rfe(model, df_training, 1, 1)
+                run_rfe(model, df_training, 1, 1, cv=cv)
                 logging.info(f"After RFE, {len(model.embedding)} descriptors: {model.embedding}")
                 
             if params.run_sfs:
@@ -2377,19 +2414,24 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
                 logging.info(f"After SFS, {len(model.embedding)} descriptors: {model.embedding}")
     
             # redo model and predictions:
-            df_pred_training, df_pred_test, training_stats, test_stats, model = ModelBuilder.build_and_test_model(df_training, df_prediction, params, model.embedding)
+            df_pred_training, df_pred_test, training_stats, test_stats, model = ModelBuilder.build_and_test_model(df_training, df_prediction, cv, params, model.embedding)
             logging.info(f"After FS, embedding has {len(model.embedding)} descriptors: {model.embedding}")
 
         # ---- Run cross validation calculations ----
+        df_pred_cv = None
+        cv_stats = None
         if cross_validate: 
             df_pred_cv, cv_stats = ModelBuilder.crossvalidate(df_cv_dict, params, model.embedding, model.is_binary, model.num_categories)
                 
         ext_stats = None
         df_pred_ext = None
         
+
         if df_prediction_ext is not None:
+            mean_exp_training = df_training["Property"].mean()
+            cutoff = getattr(params, 'cutoff', getattr(params, 'classification_cutoff', 0.5))
             model.external_dataset_name = dataset_name_ext
-            df_pred_ext, ext_stats = ModelBuilder.predict(model, df_prediction_ext, '_External', model.is_binary)
+            df_pred_ext, ext_stats = ModelBuilder.predict(model, df_prediction_ext, '_External', mean_exp_training, cutoff)
             # print('external stats',json.dumps(ext_stats, indent=4))
 
         if save_initial_dfs:
@@ -2414,7 +2456,7 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
                 df_pred_test = runAD(df_training, df_prediction, params, model.embedding, df_pred_test, ad_measure, stats_dict, is_binary=model.is_binary, num_categories=model.num_categories, is_external=False)
     
             if len(ad_measure) > 1:
-                adu.generate_consensus_ad(df_pred_test, stats_dict, ad_measure_model, is_binary=is_binary, is_external=False)
+                adu.generate_consensus_ad(df_pred_test, stats_dict, ad_measure_model, is_binary=model.is_binary, num_categories=getattr(model, "num_categories", None), is_external=False)
     
             # print(json.dumps(stats_dict,indent=4))
 
@@ -2431,10 +2473,10 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
         if dataset_name_ext is not None:
             if run_AD:
                 for ad_measure in ad_measures:
-                    df_pred_ext = runAD(df_training, df_prediction_ext, params, model.embedding, df_pred_ext, ad_measure, ext_stats_dict, is_binary=is_binary, is_external=True)
+                    df_pred_ext = runAD(df_training, df_prediction_ext, params, model.embedding, df_pred_ext, ad_measure, ext_stats_dict, is_binary=model.is_binary, num_categories=getattr(model, "num_categories", None), is_external=True)
         
                 if len(ad_measure) > 1:
-                    adu.generate_consensus_ad(df_pred_ext, ext_stats_dict, ad_measure_model, is_binary=is_binary, is_external=True)
+                    adu.generate_consensus_ad(df_pred_ext, ext_stats_dict, ad_measure_model, is_binary=model.is_binary, num_categories=getattr(model, "num_categories", None), is_external=True)
 
         # if qsar_method == "xgb" and xgb_feature_name_map is not None:
         #     restore_map = {safe: original for safe, original in xgb_feature_name_map.items()}
@@ -2480,8 +2522,12 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
         # ---- Save results ----
         # create results file:
         session = ensure_session(session)
+        if is_mongo_repository(session):
+            model._project_data_version = session.version
+            model._project_split_revision = getattr(session, "split_revision", None)
         dataset_info = du.get_dataset_details(session, dataset_name)
-        dsstox_mapping_strategy = json.loads(dataset_info["dsstox_mapping_strategy"])
+        strategy = dataset_info["dsstox_mapping_strategy"]
+        dsstox_mapping_strategy = strategy if isinstance(strategy, dict) else json.loads(strategy)
         
         # print("dsstox_mapping_strategy",json.dumps(dsstox_mapping_strategy,indent=4))
         
@@ -2645,9 +2691,25 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
             detailed_summary_path = os.path.join(folder_path, f"detailed_summary_{identifier}.xlsx")
         
         write_prediction_csvs(df_pred_test, df_pred_ext, folder_path)
-        write_plots(df_pred_test, model, df_pred_cv, folder_path)
+        write_plots(df_pred_test, model, df_pred_cv, folder_path, df_pred_training)
 
-        if write_to_db:
+        if is_mongo_repository(session):
+            if write_to_db:
+                from db.mongo_model_data import allocate_model_id
+                model.modelId = allocate_model_id(session, model)
+                results_dict["model_details"]["modelId"] = model.modelId
+            mdo = ModelDataObjects(model=model, df_pv=df_pv, df_gmd=df_dps,
+                                   df_gmd_external=df_dps_ext, repository=session)
+            ModelToExcel(mdo, detailed_summary_path).create_excel()
+            if write_to_db:
+                from db.mongo_model_data import publish_model
+                files = {2: Path(detailed_summary_path)}
+                files.update({kind: path for kind, path in {
+                    3: Path(folder_path) / "scatter_plot.png",
+                    4: Path(folder_path) / "histogram.png",
+                }.items() if path.is_file()})
+                publish_model(session, model, results_dict, files=files)
+        elif write_to_db:
             ml = ModelLoader(session)
             ml.load_model(user, model, results_dict, df_pred_training, df_pred_test, df_pred_cv, folder_path, df_pred_external=df_pred_ext)
         
@@ -2672,6 +2734,8 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
 
         return model
 
+    except ExternalDatasetUnavailableError:
+        raise
     except Exception:
         # Print the exception traceback to standard error
         traceback.print_exc()
@@ -2681,7 +2745,8 @@ def run_dataset(dataset_name, qsar_method, embedding=None, folder_embedding=None
 def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction, dataset_name_ext, df_external, qsar_method, embedding=None, folder_embedding=None, cross_validate=True,
                 run_AD=True, feature_selection=True, fs_previous_embedding=True, params=None,
                 descriptor_set_name="WebTEST-default", splitting_name="RND_REPRESENTATIVE",
-                ad_measure_model=None, add_LOGP_Martin=False,  unique_identifier=None, append_to_models_folder=""):
+                ad_measure_model=None, add_LOGP_Martin=False,  unique_identifier=None, append_to_models_folder="",
+                backend=None, repository=None, data_version=None):
     # TODO: reg model using descriptors from XGB or RF model
     # TODO: gcm model that uses reg with fragment descriptors such that it deletes rows with less than 3 instances and the associated rows
     # TODO does add the LOGP predicted from my LOGP model improve the results?
@@ -2690,10 +2755,10 @@ def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction
     # print(dataset_name)
     
     try:
-        engine = getEngine()
-        session = getSession()
-        
-        ml = ModelLoader(session)
+        engine = getEngine(backend=backend)
+        session = getSession(backend=backend, repository=repository, version=data_version)
+        if not is_mongo_repository(session):
+            ml = ModelLoader(session)
 
         if qsar_method == 'gcm' or qsar_method == 'svm':
             feature_selection = False
@@ -2794,12 +2859,16 @@ def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction
         
         if cross_validate:  # TODO we should probably always run these calculations
             df_cv_dict = du.get_training_cv_instances(session, dataset_name, descriptor_set_name)
+            df_cv_dict = du.filter_training_cv_cohort(df_training, df_cv_dict)
             X, y, cv, feature_cols = du.make_cv_for_base_training(df_training, df_cv_dict, "ID", "Property")  # get cv for use in RFE and SFS so that will use CV folds as the final stat reported as RMSE_CV_TRAINING
         else:
             cv=5
             
         if add_LOGP_Martin:
-            df_training, df_prediction = add_log_p_martin_columns(df_training, df_prediction, cross_validate, df_cv_dict)
+            df_training, df_prediction, df_external = add_log_p_martin_columns(
+                df_training, df_prediction, cross_validate, df_cv_dict, df_external=df_external,
+                repository=session if is_mongo_repository(session) else None,
+            )
         
         # print(df_cv_dict)
         
@@ -2810,14 +2879,14 @@ def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction
         if feature_selection:
             embedding = EmbeddingGenerator.feature_selection(df_training, df_prediction, params, cv)
             
-        df_pred_training, df_pred_test, training_stats, test_stats, model = ModelBuilder.build_and_test_model(df_training, df_prediction, cv, params, embedding, is_binary)
+        df_pred_training, df_pred_test, training_stats, test_stats, model = ModelBuilder.build_and_test_model(df_training, df_prediction, cv, params, embedding)
                 
         if not feature_selection and fs_previous_embedding and qsar_method != 'gcm':
     
             logging.info(f"Before FS, previous embedding has {len(model.embedding)} descriptors: {model.embedding}")
             
             if params.run_rfe:
-                run_rfe(model, df_training, 1, 1)
+                run_rfe(model, df_training, 1, 1, cv=cv)
                 logging.info(f"After RFE, {len(model.embedding)} descriptors: {model.embedding}")
                 
             if params.run_sfs:
@@ -2826,12 +2895,12 @@ def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction
                 logging.info(f"After SFS, {len(model.embedding)} descriptors: {model.embedding}")
     
             # redo model and predictions:
-            df_pred_training, df_pred_test, training_stats, test_stats, model = ModelBuilder.build_and_test_model(df_training, df_prediction, params, model.embedding, is_binary)
+            df_pred_training, df_pred_test, training_stats, test_stats, model = ModelBuilder.build_and_test_model(df_training, df_prediction, cv, params, model.embedding)
             logging.info(f"After FS, embedding has {len(model.embedding)} descriptors: {model.embedding}")
 
         # ---- Run cross validation calculations ----
         if cross_validate: 
-            df_pred_cv, cv_stats = ModelBuilder.crossvalidate(df_cv_dict, params, model.embedding, is_binary)
+            df_pred_cv, cv_stats = ModelBuilder.crossvalidate(df_cv_dict, params, model.embedding, model.is_binary, model.num_categories)
         else:
             df_pred_cv = None
             cv_stats=None
@@ -2841,7 +2910,12 @@ def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction
         
         if df_prediction_ext is not None:
             model.external_dataset_name = dataset_name_ext
-            df_pred_ext, ext_stats = ModelBuilder.predict(model, df_prediction_ext, '_External', is_binary)
+            
+            mean_exp_training = df_training["Property"].mean()
+            cutoff = getattr(params, 'cutoff', getattr(params, 'classification_cutoff', 0.5))
+            model.external_dataset_name = dataset_name_ext
+            df_pred_ext, ext_stats = ModelBuilder.predict(model, df_prediction_ext, '_External', mean_exp_training, cutoff)
+            # df_pred_ext, ext_stats = ModelBuilder.predict(model, df_prediction_ext, '_External', is_binary)
             # print('external stats',json.dumps(ext_stats, indent=4))
 
         
@@ -2851,10 +2925,10 @@ def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction
         stats_dict = {}
         if run_AD:
             for ad_measure in ad_measures:
-                df_pred_test = runAD(df_training, df_prediction, params, model.embedding, df_pred_test, ad_measure, stats_dict, is_binary=is_binary, is_external=False)
+                df_pred_test = runAD(df_training, df_prediction, params, model.embedding, df_pred_test, ad_measure, stats_dict, is_binary=model.is_binary, num_categories=getattr(model, "num_categories", None), is_external=False)
     
             if len(ad_measure) > 1:
-                adu.generate_consensus_ad(df_pred_test, stats_dict, ad_measure_model, is_binary=is_binary, is_external=False)
+                adu.generate_consensus_ad(df_pred_test, stats_dict, ad_measure_model, is_binary=model.is_binary, num_categories=getattr(model, "num_categories", None), is_external=False)
     
             # print(json.dumps(stats_dict,indent=4))
 
@@ -2880,10 +2954,10 @@ def run_dataset_from_dfs(property_name, dataset_name, df_training, df_prediction
 
             if run_AD:
                 for ad_measure in ad_measures:
-                    df_pred_ext = runAD(df_training, df_prediction_ext, params, model.embedding, df_pred_ext, ad_measure, ext_stats_dict, is_binary=is_binary, is_external=True)
+                    df_pred_ext = runAD(df_training, df_prediction_ext, params, model.embedding, df_pred_ext, ad_measure, ext_stats_dict, is_binary=model.is_binary, num_categories=getattr(model, "num_categories", None), is_external=True)
         
                 if len(ad_measure) > 1:
-                    adu.generate_consensus_ad(df_pred_ext, ext_stats_dict, ad_measure_model, is_binary=is_binary, is_external=True)
+                    adu.generate_consensus_ad(df_pred_ext, ext_stats_dict, ad_measure_model, is_binary=model.is_binary, num_categories=getattr(model, "num_categories", None), is_external=True)
         
         if cross_validate:
             
@@ -3105,6 +3179,16 @@ def get_embedding_tsv_by_model_id(
         The TSV string if parse=False; otherwise a list of values.
         Returns None if the model/embedding is not found.
     """
+    if is_mongo_repository(session):
+        model = session.one("qsar_models.models", {"id": int(model_id)})
+        embedding = session.one("qsar_models.descriptor_embeddings", {"id": model["fk_descriptor_embedding_id"]}) if model and model.get("fk_descriptor_embedding_id") is not None else None
+        value = embedding.get("embedding_tsv") if embedding else None
+        if value is None:
+            from db.mongo_model_data import load_model
+            stored_model = load_model(session, model_id)
+            names = getattr(stored_model, "embedding", None)
+            value = "\t".join(names) if names is not None else None
+        return value.rstrip("\r\n").split("\t") if parse and value is not None else value
     sql = text("""
         select de.embedding_tsv
         from qsar_models.models m
@@ -3140,8 +3224,6 @@ def run_model_embedding_as_knn(model_id, dataset_name,session):
         splitting_name="RND_REPRESENTATIVE"
         descriptor_set_name="WebTEST-default"
 
-        session = getSession()
-        
         params = set_hyper_parameters(
             qsar_method='knn',
             feature_selection=False,
@@ -3161,7 +3243,7 @@ def run_model_embedding_as_knn(model_id, dataset_name,session):
         is_binary = s.isin([0, 1]).all()
         # print('is_binary', is_binary)
         
-        _, _, _, test_stats, _ = ModelBuilder.build_and_test_model(df_training, df_prediction, 5, params, embedding, is_binary)
+        _, _, _, test_stats, _ = ModelBuilder.build_and_test_model(df_training, df_prediction, 5, params, embedding)
 
         return test_stats, embedding
 
@@ -3188,8 +3270,6 @@ def run_model_embedding_as_knn_external(model_id, dataset_name,dataset_name_exte
         splitting_name="RND_REPRESENTATIVE"
         descriptor_set_name="WebTEST-default"
 
-        session = getSession()
-        
         params = set_hyper_parameters(
             qsar_method='knn',
             feature_selection=False,
@@ -3205,7 +3285,7 @@ def run_model_embedding_as_knn_external(model_id, dataset_name,dataset_name_exte
         is_binary = s.isin([0, 1]).all()
         # print('is_binary', is_binary)
         
-        _, _, _, test_stats, _ = ModelBuilder.build_and_test_model(df_training, df_prediction_ext, 5, params, embedding, is_binary)
+        _, _, _, test_stats, _ = ModelBuilder.build_and_test_model(df_training, df_prediction_ext, 5, params, embedding)
 
         return test_stats, embedding
 
@@ -3778,4 +3858,3 @@ class Results:
         return html_path
 
     # pass
-    

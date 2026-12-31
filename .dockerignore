@@ -11,7 +11,14 @@ __pycache__
 .ruff_cache/
 .DS_Store
 Additional Classes
-tests
+tests/*
+!tests/test_project_data_store.py
+!tests/test_mongo_model_data.py
+!tests/test_mongo_runtime_fallback.py
+!tests/test_prediction_input_eligibility.py
+!tests/test_prediction_report_repair.py
+# Fake CAS collection imported by the report repair regression.
+!tests/test_cache_enrichment_storage.py
 .gitignore
 Dockerfile
 Jenkinsfile
@@ -19,3 +26,7 @@ make requirements.bat
 run docker.bat
 app_flask.py
 dockerbuild.txt
+
+# Local and Jenkins regression output
+regression-local.xml
+test-results/

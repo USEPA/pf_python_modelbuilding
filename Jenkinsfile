@@ -36,6 +36,31 @@ pipeline {
 		    }
 		}
 
+        stage('Isolated regression tests') {
+            options { timeout(time: 20, unit: 'MINUTES') }
+            steps {
+                sh '''
+                    set -eu
+                    mkdir -p test-results
+                    rm -f test-results/regression.xml
+                    git submodule update --init --recursive model_service_common
+                    docker buildx build --builder mybuilder --platform linux/amd64 --load --tag "epa-models-regression:${BUILD_NUMBER}" .
+                    docker run --rm --network none --entrypoint python "epa-models-regression:${BUILD_NUMBER}" regression_tests/run.py > test-results/regression.xml
+                '''
+            }
+            post {
+                always {
+                    script {
+                        def results = junit testResults: 'test-results/regression.xml', allowEmptyResults: false
+                        currentBuild.description = (currentBuild.description ?: '') +
+                            " Regressions: ${results.passCount}/${results.totalCount} passed; ${results.failCount} failed; ${results.skipCount} skipped"
+                    }
+                    archiveArtifacts artifacts: 'test-results/regression.xml', allowEmptyArchive: false
+                    sh 'docker image rm "epa-models-regression:${BUILD_NUMBER}" || true'
+                }
+            }
+        }
+
 		stage('Build API') {
 			steps {
 				sh "echo 'BUILD_TIMESTAMP = \"$BUILD_TIMESTAMP\"' > ./build_info.py"
@@ -43,18 +68,34 @@ pipeline {
 				sh "git submodule sync --recursive"
 				sh "git submodule update --init --recursive model_service_common"
 				sh "docker buildx use mybuilder"
-				sh "docker buildx build --platform linux/amd64 --tag ${DOCKER_REGISTRY}/epa/predictor_models:${IMAGE_TAG} --push ."
+				sh "docker buildx build --platform linux/amd64 --tag ${DOCKER_REGISTRY}/epa/predictor_models:${IMAGE_TAG} --metadata-file .build-metadata.json --push ."
+                script {
+                    def digest = readJSON(file: '.build-metadata.json', returnPojo: true)['containerimage.digest']
+                    if (!(digest instanceof String) || !(digest ==~ /sha256:[0-9a-f]{64}/)) {
+                        error('Docker build did not produce a valid image digest')
+                    }
+                    env.BUILT_IMAGE = "${env.DOCKER_REGISTRY}/epa/predictor_models@${digest}"
+                }
 			}
 		}
 
 		stage('Deploy') {
 			steps {
 				withKubeConfig([credentialsId: 'k8s', serverUrl: "$K8S_API"]) {
-					sh "kubectl rollout restart deployment predictor-models -n $K8S_NAMESPACE"
+					sh "kubectl set image deployment/predictor-models predictor-models=${BUILT_IMAGE} -n $K8S_NAMESPACE"
 					sh "kubectl rollout status deployment predictor-models -n $K8S_NAMESPACE --timeout=10m"
 				}
 			}
 		}
+
+        stage('Legacy experimental route') {
+            when { environment name: 'K8S_NAMESPACE', value: 'models-dev' }
+            steps {
+                withKubeConfig([credentialsId: 'k8s', serverUrl: "$K8S_API"]) {
+                    sh 'kubectl apply --namespace models-dev --filename deployment/experimental-dev-ingress.yaml --request-timeout=60s'
+                }
+            }
+        }
 	}
 
 	post {

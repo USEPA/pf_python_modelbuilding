@@ -19,7 +19,6 @@ from util.database_utilities import getSession
 from applicability_domain import applicability_domain_utilities as adu
 
 import traceback
-from _tkinter import create
     
 def redo_cv_stats(session, model: Model):
 

@@ -14,13 +14,16 @@ from util.serialization_compat import deserialize_model
 
 try:
     from pymongo import ASCENDING, MongoClient, ReplaceOne
-    from pymongo.errors import PyMongoError
+    from pymongo.errors import DuplicateKeyError, PyMongoError
 except ImportError:
     ASCENDING = None
     MongoClient = None
     ReplaceOne = None
 
     class PyMongoError(Exception):
+        pass
+
+    class DuplicateKeyError(PyMongoError):
         pass
 
 
@@ -371,7 +374,13 @@ def read_model_snapshot(model_id: int | str):
             client.close()
 
 
-def write_model_details(model_id: int | str, file_api: str | None, payload: dict[str, Any]) -> None:
+def write_model_details(
+    model_id: int | str,
+    file_api: str | None,
+    payload: dict[str, Any],
+    *,
+    report_version: int = 0,
+) -> None:
     client = None
     try:
         client, _, _, _ = connect_mongo()
@@ -388,6 +397,7 @@ def write_model_details(model_id: int | str, file_api: str | None, payload: dict
                 "file_api": file_api or "",
                 "format": "bson",
                 "payload": _bson_safe(payload),
+                "report_version": int(report_version),
                 "updated_at": now,
             },
             upsert=True,
@@ -399,7 +409,12 @@ def write_model_details(model_id: int | str, file_api: str | None, payload: dict
             client.close()
 
 
-def read_model_details(model_id: int | str, file_api: str | None) -> dict[str, Any] | None:
+def read_model_details(
+    model_id: int | str,
+    file_api: str | None,
+    *,
+    include_report_version: bool = False,
+) -> dict[str, Any] | None | tuple[dict[str, Any] | None, int]:
     client = None
     try:
         client, _, _, _ = connect_mongo()
@@ -409,17 +424,110 @@ def read_model_details(model_id: int | str, file_api: str | None) -> dict[str, A
                 "key": _details_key(model_id, file_api),
                 "schema_version": MODEL_CACHE_SCHEMA_VERSION,
             },
-            {"_id": 0, "payload": 1},
+            {"_id": 0, "payload": 1, "report_version": 1},
         )
         if not document:
-            return None
+            return (None, 0) if include_report_version else None
         payload = document.get("payload")
-        return _bson_safe(payload) if isinstance(payload, dict) else None
+        payload = _bson_safe(payload) if isinstance(payload, dict) else None
+        if include_report_version:
+            try:
+                report_version = max(0, int(document.get("report_version") or 0))
+            except (TypeError, ValueError, OverflowError):
+                report_version = 0
+            return payload, report_version if payload is not None else 0
+        return payload
     except PyMongoError as exc:
         raise ModelArtifactCacheUnavailableError(f"Mongo model details cache unavailable: {exc}") from exc
     except Exception as exc:
         logging.warning("Could not restore modelDetails model_id=%s from Mongo cache: %s", model_id, exc)
-        return None
+        return (None, 0) if include_report_version else None
+    finally:
+        if client is not None:
+            client.close()
+
+
+def write_model_details_if_absent(
+    model_id: int | str,
+    file_api: str | None,
+    payload: dict[str, Any],
+    *,
+    report_version: int = 0,
+) -> bool:
+    """Rebuild a missing derived metadata cache without replacing an existing one."""
+    client = None
+    try:
+        client, _, _, _ = connect_mongo()
+        details_collection = _get_model_details_collection(client)
+        ensure_model_details_indexes(details_collection)
+        key = _details_key(model_id, file_api)
+        result = details_collection.update_one(
+            {"key": key},
+            {"$setOnInsert": {
+                "key": key,
+                "schema_version": MODEL_CACHE_SCHEMA_VERSION,
+                "model_id": int(model_id),
+                "file_api": file_api or "",
+                "format": "bson",
+                "payload": _bson_safe(payload),
+                "report_version": int(report_version),
+                "updated_at": datetime.now(timezone.utc),
+            }},
+            upsert=True,
+        )
+        return result.upserted_id is not None
+    except DuplicateKeyError:
+        return False
+    except PyMongoError as exc:
+        raise ModelArtifactCacheUnavailableError("Mongo model details enrichment unavailable") from exc
+    finally:
+        if client is not None:
+            client.close()
+
+
+def update_model_details_if_unchanged(
+    model_id: int | str,
+    file_api: str | None,
+    original_payload: dict[str, Any],
+    enriched_payload: dict[str, Any],
+    report_version: int,
+) -> bool:
+    """Persist an enriched payload only while the cached source is unchanged.
+
+    Enrichment is best effort and must not replace a newer model description or
+    recreate an entry removed by an operator while it was being enriched.
+    """
+    client = None
+    try:
+        client, _, _, _ = connect_mongo()
+        details_collection = _get_model_details_collection(client)
+        key = _details_key(model_id, file_api)
+        source = details_collection.find_one(
+            {"key": key, "schema_version": MODEL_CACHE_SCHEMA_VERSION},
+            {"_id": 0, "payload": 1},
+        )
+        raw_payload = source.get("payload") if source else None
+        if not isinstance(raw_payload, dict) or _bson_safe(raw_payload) != _bson_safe(original_payload):
+            return False
+
+        # The public read normalizes legacy NaN/Inf to None. The CAS token must
+        # remain the raw stored BSON value, or an existing NaN would never match.
+        result = details_collection.update_one(
+            {
+                "key": key,
+                "schema_version": MODEL_CACHE_SCHEMA_VERSION,
+                "payload": raw_payload,
+            },
+            {"$set": {
+                "payload": _bson_safe(enriched_payload),
+                "report_version": int(report_version),
+                "updated_at": datetime.now(timezone.utc),
+            }},
+            upsert=False,
+        )
+        return bool(result.matched_count)
+    except PyMongoError as exc:
+        raise ModelArtifactCacheUnavailableError("Mongo model details enrichment unavailable") from exc
     finally:
         if client is not None:
             client.close()
@@ -506,6 +614,8 @@ __all__ = [
     "read_model_file",
     "read_model_details",
     "read_model_snapshot",
+    "update_model_details_if_unchanged",
+    "write_model_details_if_absent",
     "write_model_file",
     "write_model_details",
     "write_model_snapshot",

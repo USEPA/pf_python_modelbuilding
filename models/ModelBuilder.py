@@ -26,15 +26,6 @@ from sklearn.svm import SVC, SVR
 from sklearn.linear_model import LogisticRegression, LinearRegression, Lasso, HuberRegressor, RANSACRegressor, TheilSenRegressor
 from xgboost import XGBRegressor, XGBClassifier
 
-from sklearn_pmml_model.ensemble import PMMLForestClassifier
-from sklearn_pmml_model.ensemble import PMMLForestRegressor
-from sklearn_pmml_model.ensemble import PMMLGradientBoostingClassifier
-from sklearn_pmml_model.ensemble import PMMLGradientBoostingRegressor
-from sklearn_pmml_model.svm import PMMLSVC
-from sklearn_pmml_model.svm import PMMLSVR
-from sklearn_pmml_model.neighbors import PMMLKNeighborsRegressor
-from sklearn_pmml_model.neighbors import PMMLKNeighborsClassifier
-
 from sklearn.model_selection import GridSearchCV, KFold, StratifiedKFold, cross_val_score
 
 
@@ -86,7 +77,7 @@ def _is_pipeline_or_pmml_model(model_obj):
         or 'PMML' in type(model_obj).__name__
     )
 
-def model_registry_model_obj(regressor_name, is_categorical, num_categories):
+def model_registry_model_obj(regressor_name, is_categorical, num_categories=2):
     '''
     model registry for getting model_obj (not pipeline)
     :param regressor_name:
@@ -145,7 +136,8 @@ def model_registry_model_obj(regressor_name, is_categorical, num_categories):
         # l2 is default, Prefer dual=False when n_samples > n_features
         
         if is_categorical:
-            return LogisticRegression(solver='liblinear', max_iter=1000, dual=False)
+            solver = 'lbfgs' if num_categories is not None and num_categories > 2 else 'liblinear'
+            return LogisticRegression(solver=solver, max_iter=1000, dual=False)
         else:
             return LinearRegression()
     
@@ -210,6 +202,7 @@ class Model:
         self.embedding = None
         # self.coeff = None
         self.is_binary = None
+        self.num_categories = None
         self.training_stats = {}
         self.seed = SEED
 
@@ -711,6 +704,14 @@ class Model:
         return json.dumps(coefficients, indent=4)
 
     def set_model_obj_pmml_for_prediction(self, pmml_file_path, qsar_method):
+        from sklearn_pmml_model.ensemble import (
+            PMMLForestClassifier,
+            PMMLForestRegressor,
+            PMMLGradientBoostingClassifier,
+            PMMLGradientBoostingRegressor,
+        )
+        from sklearn_pmml_model.svm import PMMLSVC, PMMLSVR
+        from sklearn_pmml_model.neighbors import PMMLKNeighborsRegressor, PMMLKNeighborsClassifier
 
         # print(type(self.model_obj))
         # print(pmml_file_path)
@@ -812,7 +813,7 @@ class Model:
             num=num+1
         
 
-    def build_model(self, use_pmml_pipeline, scale_features, cv, descriptor_names=None):
+    def build_model(self, use_pmml_pipeline, scale_features, descriptor_names=None, cv=None):
         """
         builds the model_obj
         Note: is_binary is set when model is instantiated so dont need to reset here
@@ -1210,6 +1211,7 @@ class Model:
 
     def do_predictions(self, df_prediction, return_score=False):
         """Makes predictions using the trained model"""
+        score = None
         # Prepare prediction instances using columns from training data
         pred_ids, pred_labels, pred_features = DFU.prepare_prediction_instances(df_prediction, self.embedding)
 
@@ -1316,7 +1318,12 @@ class Model:
             #TODO make it work 
             
             probs = self.model_obj.predict_proba(model_input)
-            predictions = np.argmax(probs, axis=1)
+            classes = np.asarray(getattr(self.model_obj, "classes_", np.arange(probs.shape[1])))
+            predictions = classes[np.argmax(probs, axis=1)]
+            y_true = pd.to_numeric(pd.Series(pred_labels), errors="coerce")
+            known = y_true.notna()
+            if known.any():
+                score = balanced_accuracy_score(y_true[known].astype(int), np.asarray(predictions)[known])
             # print(predictions)            
         
         elif not self.is_binary:

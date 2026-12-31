@@ -20,10 +20,12 @@ from models.case_studies.run_model_building_db import (
     run_dataset,
 )
 
-from models.ModelToExcel import ModelDataObjects, ModelToExcel
+from models import ModelToExcel
+from models.ModelToExcel import ModelDataObjects
+
 from model_ws_db_utilities import getSession, ModelInitializer
-from openpyxl.reader.excel import load_workbook
 from util import predict_constants as pc
+from db.project_data_store import is_mongo_repository
 
 PROJECT_ROOT = os.getenv("PROJECT_ROOT")
 
@@ -547,6 +549,9 @@ def _get_model_ids(session, dataset_name: str):
     :param session:
     :param dataset_name:
     """
+    if is_mongo_repository(session):
+        from db.mongo_case_study_data import model_ids
+        return model_ids(session, dataset_name)
     sql = text("SELECT id FROM qsar_models.models WHERE dataset_name = :dataset_name")
     try:
         result = session.execute(sql, {"dataset_name": dataset_name})
@@ -631,6 +636,7 @@ def _find_model_folder():
     Iterate through the different model folders to print the model_ids for the given dataset
     '''
     
+    from openpyxl.reader.excel import load_workbook
     # dataset_name = 'KOC v1 modeling'
     dataset_name = 'exp_prop_RBIODEG_10_day_RIFM_2026_08_12_CHEMREG'
         
@@ -725,7 +731,7 @@ def _calc_stats_training_cv_fragrances():
     
     for model_id in model_ids:
         mi=ModelInitializer()
-        model=mi.init_model(model_id)
+        model=mi.init_model(model_id, repository=session if is_mongo_repository(session) else None)
         # Filter model training CV predictions to only those in the subset smiles list
         subset_smiles_training_fragrances = set(df_smiles_training_fragrances["canon_qsar_smiles"].dropna().astype(str))
         
@@ -768,6 +774,9 @@ def _get_smiles_for_training_set(session, dataset_name):
     """
     Gets the qsar smiles in the training set for dataset_name
     """
+    if is_mongo_repository(session):
+        from db.mongo_case_study_data import training_smiles
+        return pd.DataFrame(training_smiles(session, dataset_name), columns=["canon_qsar_smiles"])
     sql = text("""
         SELECT dp.canon_qsar_smiles
         FROM qsar_datasets.datasets d
@@ -901,6 +910,12 @@ def _fetch_set_qsar_smiles(session, dataset_name, split_num, descriptor_set_name
     Gets the qsar smiles for dataset for the given split_num (0=training, 1=test)
     Only includes rows where the descriptor values are present
     """
+    if is_mongo_repository(session):
+        from db.mongo_case_study_data import split_smiles
+        rows = split_smiles(session, dataset_name, split_num, descriptor_set_name, outer_splitting_name)
+        if not rows:
+            raise ValueError(f"No rows found for dataset='{dataset_name}', descriptorSet='{descriptor_set_name}', outerSplitting='{outer_splitting_name}'.")
+        return pd.DataFrame(rows, columns=["canon_qsar_smiles"])
     sql = text("""
         SELECT dp.canon_qsar_smiles
         FROM qsar_datasets.datasets d
@@ -1117,8 +1132,7 @@ if __name__ == '__main__':
     # for dataset_name in dataset_names:    
     #     _combine_test_external_fragrance_predictions(dataset_name, subset, append_to_models_folder)
 
-    
     _generate_multiclass_predictions_from_two_binary_models()
-    
-    # _generate_stats_for_multiclass_model()    
-    
+    _generate_stats_for_multiclass_model()    
+
+

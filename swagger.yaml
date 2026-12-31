@@ -8,6 +8,7 @@ info:
 paths:
   /api/predictor_models/version:
     get:
+      summary: Get API version
       operationId: app.get_version
       responses:
         '200':
@@ -15,6 +16,7 @@ paths:
 
   /api/predictor_models/metadata:
     get:
+      summary: Get metadata for available models
       operationId: app.get_metadata
       responses:
         '200':
@@ -22,17 +24,36 @@ paths:
 
   /api/predictor_models/model/file/:
     get:
+      summary: Retrieve a model file by type and model ID
+      description: Returns the requested model artifact such as QMRF PDF, Excel summary, plots, or HTML output.
       operationId: app.get_file
       parameters:
         - in: query
           name: type_id
           required: true
+          description: File type identifier
           schema:
             type: integer
-          example: 3
+          examples:
+            qmrf_pdf:
+              summary: QMRF file
+              value: 1
+            excel_summary:
+              summary: Excel summary
+              value: 2
+            scatter_plot:
+              summary: Scatter plot
+              value: 3
+            histogram_plot:
+              summary: Histogram plot
+              value: 4
+            html_file:
+              summary: HTML file
+              value: 5
         - in: query
           name: model_id
           required: true
+          description: Model identifier
           schema:
             type: integer
           example: 1065
@@ -49,6 +70,7 @@ paths:
 
   /api/predictor_models/predict:
     get:
+      summary: Generate a prediction for a single chemical
       operationId: app.predictDB
       parameters:
         - name: smiles
@@ -68,7 +90,7 @@ paths:
               value: c1ccc(OP(Oc2ccccc2)Oc2ccccc2)cc1
         - name: identifier
           in: query
-          description: identifier to generate predictions for
+          description: Identifier to generate predictions for
           schema:
             type: string
           examples:
@@ -79,7 +101,7 @@ paths:
               summary: CASRN
               value: 71-43-2
             example2:
-              summary: CHEMICAL NAME
+              summary: Chemical name
               value: benzene
             example3:
               summary: DTXSID
@@ -126,7 +148,7 @@ paths:
               value: 1763
         - name: report_format
           in: query
-          description: which format to return
+          description: Which format to return
           required: false
           schema:
             type: string
@@ -148,8 +170,8 @@ paths:
           description: Model storage is unavailable or the stored model artifact cannot be restored. Retry after service recovery.
 
     post:
-      operationId: app.predictDB_POST
       summary: Generate predictions for multiple molecules
+      operationId: app.predictDB_POST
       requestBody:
         required: true
         content:
@@ -167,7 +189,7 @@ paths:
         '503':
           description: Model storage is unavailable or the stored model artifact cannot be restored. Retry after service recovery.
 
-  /api/experimental:
+  /api/predictor_models/experimental:
     get:
       summary: Retrieve experimental database results
       description: Returns experimental database data for a given identifier in JSON or HTML format.
@@ -183,10 +205,16 @@ paths:
         - name: dataset_name
           in: query
           required: false
-          description: Optional dataset name to filter results to a single property/dataset
+          description: Optional dataset name to filter results to that dataset (otherwise it uses default datasets for several properties)
           schema:
             type: string
-          example: some_dataset_name
+          examples:
+            example0:
+              summary: Blank
+              value: ""
+            example1:
+              summary: HLC v1 modeling
+              value: HLC v1 modeling
         - name: report_format
           in: query
           required: false
@@ -203,13 +231,9 @@ paths:
             application/json:
               schema:
                 type: object
-                properties:
-                  json:
-                    type: string
-                  html:
-                    type: string
-                  data:
-                    type: object
+                description: Experimental data in JSON or HTML format.
+                additionalProperties:
+                  type: object
             text/html:
               schema:
                 type: string
@@ -219,8 +243,10 @@ paths:
           description: Identifier not found
         '500':
           description: Server error
-  
-  /api/tester:
+        '503':
+          description: Experimental data storage is temporarily unavailable.
+
+  /api/predictor_models/tester:
     get:
       summary: Display the tester webpage
       description: Returns the tester webpage for a given identifier in JSON or HTML format.
@@ -242,6 +268,8 @@ paths:
                 type: string
         '500':
           description: Server error
+        '503':
+          description: Experimental data storage is temporarily unavailable.
 
 components:
   schemas:

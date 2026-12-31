@@ -1,12 +1,13 @@
 coloredlogs==15.0.1
 connexion[swagger-ui]==3.3.0
 dominate==2.9.1
-epam-indigo==1.36.1
+epam-indigo==1.49.0
 httpx==0.28.1
 matplotlib==3.10.8
 numpy==2.5.1
 pandas==2.3.3
 prometheus-client>=0.21.0,<1
+sentry-sdk>=2.52,<3
 pymongo==4.15.5
 requests==2.32.5
 scikit-learn==1.8.0

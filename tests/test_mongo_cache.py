@@ -92,7 +92,10 @@ class TestMongoCacheInitRetry(unittest.TestCase):
 
         self.assertEqual(
             cached_predictions,
-            {"LFQSCWFLJHTTHZ*": {"value": 1}},
+            {
+                "LFQSCWFLJHTTHZ*": {"value": 1},
+                "LFQSCWFLJHTTHZ-UHFFFAOYSA-N-1065": {"value": 1},
+            },
         )
 
     def test_legacy_error_predictions_are_cache_misses(self):
@@ -122,9 +125,25 @@ class TestMongoCacheInitRetry(unittest.TestCase):
 
         self.assertEqual(
             cached_predictions,
-            {"LFQSCWFLJHTTHZ*-1066": {"value": 2}},
+            {
+                "LFQSCWFLJHTTHZ*-1066": {"value": 2},
+                "LFQSCWFLJHTTHZ-UHFFFAOYSA-N-1066": {"value": 2},
+            },
         )
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMissingModelPrediction(unittest.TestCase):
+    def test_null_missing_or_nonfinite_prediction_is_not_a_valid_cache_hit(self):
+        for result in ({}, {'predictionValueUnitsModel': None},
+                       {'predictionValueUnitsModel': float('nan')},
+                       {'predictionValueUnitsModel': float('inf')}):
+            self.assertTrue(mongo_cache._prediction_has_error({'modelResults': result}))
+
+    def test_zero_and_finite_values_are_usable(self):
+        for value in (0, 1.5, -2):
+            self.assertFalse(mongo_cache._prediction_has_error(
+                {'modelResults': {'predictionValueUnitsModel': value, 'predictionError': None}}))

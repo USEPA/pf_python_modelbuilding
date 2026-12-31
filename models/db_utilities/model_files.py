@@ -147,7 +147,7 @@ def upload_qmrf():
 def update_tester():
     
     # Update the tester page in the database with the specified file from resources
-    file_name_in_resources = "test_api_882.html"  # Default: "test_api_882.html"
+    file_name_in_resources = "test_uvicorn1.html"  # Default: "test_api_882.html"
     file_name_in_db = "default"  # Default: "default"
     description = "The default tester webpage"  # Default: "The default tester webpage"
     update_tester_page(file_name_in_resources, file_name_in_db, description)
@@ -157,5 +157,5 @@ if __name__ == '__main__':
     from dotenv import load_dotenv
     load_dotenv('../../personal.env')
     
-    # update_tester()
-    upload_qmrf()
+    update_tester()
+    # upload_qmrf()

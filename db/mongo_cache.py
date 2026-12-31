@@ -1,4 +1,5 @@
 import json
+import math
 from db.mongo_hosts import normalize_mongo_hosts
 
 import logging
@@ -19,12 +20,14 @@ _mongo_init_done = False
 _mongo_unavailable_reason = None
 _mongo_last_init_attempt_monotonic = None
 _mongo_init_lock = threading.Lock()
+_prediction_enrichment_lock = threading.Lock()
 
 
 def _reset_mongo_state_after_fork():
     global predictor_models_cache, _mongo_client, _mongo_init_done
     global _mongo_unavailable_reason, _mongo_last_init_attempt_monotonic
     global _mongo_init_lock
+    global _prediction_enrichment_lock
 
     inherited_client = _mongo_client
     predictor_models_cache = None
@@ -33,6 +36,7 @@ def _reset_mongo_state_after_fork():
     _mongo_unavailable_reason = None
     _mongo_last_init_attempt_monotonic = None
     _mongo_init_lock = threading.Lock()
+    _prediction_enrichment_lock = threading.Lock()
 
     if inherited_client is not None:
         try:
@@ -69,6 +73,11 @@ def _prediction_has_error(prediction) -> bool:
             return False
 
     if isinstance(prediction, dict):
+        results = prediction.get("modelResults")
+        if isinstance(results, dict):
+            value = results.get("predictionValueUnitsModel")
+            if value is None or (isinstance(value, (int, float)) and not math.isfinite(value)):
+                return True
         if _has_meaningful_error_value(prediction.get("error")):
             return True
 
@@ -230,7 +239,7 @@ def _find_one_by_wildcard(collection, prefix, suffix=""):
 
 
 def _get_in_memory_by_wildcard(prefix, suffix=""):
-    for key, prediction in in_memory_cache.items():
+    for key, prediction in in_memory_cache.copy().items():
         if _wildcard_key_matches(key, prefix, suffix):
             return key, prediction
     return None
@@ -443,6 +452,7 @@ def get_cached_predictions(keys):
         cached_prediction = _get_in_memory_by_wildcard(*wildcard_parts)
         if cached_prediction is not None and not _prediction_has_error(cached_prediction[1]):
             cached_predictions[wildcard_key] = cached_prediction[1]
+            cached_predictions.setdefault(cached_prediction[0], cached_prediction[1])
 
     return cached_predictions
 
@@ -470,7 +480,8 @@ def cache_prediction(key: str, prediction):
             _mongo_unavailable_reason or "mongo cache collection is not initialized",
             fallback="in_memory_cache",
         )
-    in_memory_cache[key] = normalized_prediction
+    with _prediction_enrichment_lock:
+        in_memory_cache[key] = normalized_prediction
 
 
 def cache_predictions(items):
@@ -513,5 +524,68 @@ def cache_predictions(items):
                 fallback="in_memory_cache",
             )
 
-    for key, normalized_prediction in normalized_items:
-        in_memory_cache[key] = normalized_prediction
+    with _prediction_enrichment_lock:
+        for key, normalized_prediction in normalized_items:
+            in_memory_cache[key] = normalized_prediction
+
+
+def _cache_values_equal(left, right):
+    if left is right:
+        return True
+    if isinstance(left, float) and isinstance(right, float) and math.isnan(left) and math.isnan(right):
+        return True
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _cache_values_equal(value, right[key]) for key, value in left.items()
+        )
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        return len(left) == len(right) and all(_cache_values_equal(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def enrich_cached_predictions(items):
+    """CAS-update existing concrete cache entries without upserting or losing newer data.
+
+    Each item is (concrete key, original stored value, enriched report). In contrast
+    to new calculations, enrichment must never resurrect deleted entries or
+    overwrite a concurrent recalculation.
+    """
+    from pymongo import UpdateOne
+
+    updates = []
+    for key, original, enriched in items:
+        if not isinstance(key, str) or "*" in key:
+            continue
+        normalized = _normalize_prediction_for_storage(enriched)
+        if _prediction_has_error(normalized) or _cache_values_equal(
+            _normalize_prediction_for_storage(original), normalized
+        ):
+            continue
+        updates.append((key, original, normalized))
+
+    if not updates:
+        return 0
+
+    _ensure_init()
+    if predictor_models_cache is not None:
+        try:
+            result = predictor_models_cache.bulk_write(
+                [UpdateOne(
+                    {"key": key, "prediction": original},
+                    {"$set": {"prediction": normalized}},
+                    upsert=False,
+                ) for key, original, normalized in updates],
+                ordered=False,
+            )
+            return result.matched_count
+        except (PyMongoError, InvalidDocument):
+            # Do not print driver exception text: it may contain connection data.
+            logging.warning("Mongo report enrichment write failed; keeping the cached response")
+
+    matched = 0
+    with _prediction_enrichment_lock:
+        for key, original, normalized in updates:
+            if key in in_memory_cache and _cache_values_equal(in_memory_cache[key], original):
+                in_memory_cache[key] = normalized
+                matched += 1
+    return matched

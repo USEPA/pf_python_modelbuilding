@@ -133,7 +133,12 @@ class UnitsConverter:
             except:
                 return 0
         elif final_unit_name == pc.L_KG and unit_name == pc.LOG_L_KG:
-            return math.pow(10, value)
+            try:
+                if not isinstance(value, bool) and math.isfinite(value):
+                    return math.pow(10, value)
+            except (ArithmeticError, TypeError, ValueError):
+                pass
+            return None
         else:
             return None
 
@@ -260,7 +265,7 @@ class UnitsConverter:
         elif property_name == pc.VISCOSITY:
             converted_value = self.handle_viscosity(property_name, value, unit_name, final_unit_name, chemical_id)
     
-        elif property_name in [pc.KOC, pc.BCF, pc.BAF]:
+        elif property_name in [pc.KOC, pc.LOG_KOC, pc.BCF, pc.BAF]:
             converted_value = self.handle_koc(property_name, value, unit_name, final_unit_name, chemical_id)
     
         elif property_name == pc.OH:

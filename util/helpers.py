@@ -5,6 +5,7 @@ import logging
 import math
 import os
 from concurrent.futures import ProcessPoolExecutor
+from multiprocessing.util import Finalize
 import threading
 
 from API_Utilities import SearchAPI
@@ -13,8 +14,13 @@ from report_creator_dict import ReportCreator
 from starlette.responses import HTMLResponse, JSONResponse
 
 from model_service_common.config import get_env as _get_env
-from lightgbm.basic import Dataset
-from xgboost.dask import da
+from model_service_common.sentry import capture_model_exception, flush_sentry, init_sentry, model_scope
+
+from model_ws_db_utilities import getSession
+from sqlalchemy.exc import SQLAlchemyError
+
+
+
 
 RESOLVER_API = _get_env('resolver.url', 'RESOLVER_API', default='http://resolver-api:8600/api/resolver')
 
@@ -437,6 +443,8 @@ def _error_status_code(payload, default=400):
 
 def init_process_predictor():
     global _PROCESS_PREDICTOR
+    init_sentry("predictor_models")
+    Finalize(None, flush_sentry, exitpriority=0)
     _PROCESS_PREDICTOR = ModelPredictor()
 
 
@@ -462,14 +470,15 @@ def predict_smiles_in_process(args):
     if predictor is None:
         return build_error_response(current_smiles, "prediction_error", "Failed to initialize process predictor")
 
-    try:
-        pred = predictor.predictFromDB(model_id, current_smiles, include_model_details=include_model_details)
-        return normalize_error_payload(pred, current_smiles)
-    except ModelArtifactCacheUnavailableError:
-        raise
-    except Exception as exc:
-        logging.exception("Unhandled exception in process prediction for %s", current_smiles)
-        return build_error_response(current_smiles, "internal_error", "Unhandled prediction error", str(exc))
+    with model_scope(model_id):
+        try:
+            pred = predictor.predictFromDB(model_id, current_smiles, include_model_details=include_model_details)
+            return normalize_error_payload(pred, current_smiles)
+        except ModelArtifactCacheUnavailableError:
+            raise
+        except Exception as exc:
+            logging.exception("Unhandled exception in process prediction for %s", current_smiles)
+            return build_error_response(current_smiles, "internal_error", "Unhandled prediction error", str(exc))
 
 
 def dedupe_smiles_preserve_order(smiles_list):
@@ -492,7 +501,8 @@ def collect_model_details_for_metadata(model_ids, smiles=None):
         try:
             model_details, model_details_error = predictor.get_model_details_dict_for_model_id(model_id)
         except Exception:
-            logging.exception("Failed to load modelDetails for metadata model_id=%s", model_id)
+            with model_scope(model_id):
+                logging.exception("Failed to load modelDetails for metadata model_id=%s", model_id)
             continue
 
         if model_details_error:
@@ -530,7 +540,8 @@ def make_predictdb_post_response(body):
             max_workers = max(1, min(max_workers, len(unique_smiles)))
             with ProcessPoolExecutor(max_workers=max_workers, initializer=init_process_predictor) as executor:
                 unique_results = list(executor.map(predict_smiles_in_process, ((model_id, s, False) for s in unique_smiles)))
-        except ModelArtifactCacheUnavailableError:
+        except ModelArtifactCacheUnavailableError as exc:
+            capture_model_exception(exc, model=model_id)
             return JSONResponse(build_batch_error_response("model_storage_unavailable", "Model storage is temporarily unavailable"), status_code=503)
         except Exception as exc:
             logging.exception("Unhandled exception in batch process pool")
@@ -552,7 +563,8 @@ def make_predictdb_post_response(body):
                     f"Batch prediction returned {len(raw_results)} results for {len(unique_smiles)} SMILES"
                 )
             unique_results = [normalize_error_payload(pred, smi) for smi, pred in zip(unique_smiles, raw_results)]
-        except ModelArtifactCacheUnavailableError:
+        except ModelArtifactCacheUnavailableError as exc:
+            capture_model_exception(exc, model=model_id)
             return JSONResponse(build_batch_error_response("model_storage_unavailable", "Model storage is temporarily unavailable"), status_code=503)
         except Exception as exc:
             logging.exception("Unhandled exception in batch prediction")
@@ -565,9 +577,13 @@ def make_predictdb_post_response(body):
                 status_code=500,
             )
 
+    batch_status_code = 200
     try:
         batch_model_details, model_details_error = predictor.get_model_details_dict_for_model_id(model_id)
         if model_details_error:
+            # Missing models invalidate the whole request. Chemical failures on
+            # an existing model remain ordinary per-item results (HTTP 200).
+            batch_status_code = 400
             logging.warning(
                 "Failed to prefetch batch modelDetails for model_id=%s: %s",
                 model_id,
@@ -582,7 +598,10 @@ def make_predictdb_post_response(body):
         for idx in index_map[smiles]:
             model_results[idx] = _attach_request_id_to_prediction(prediction, request_ids[idx])
 
-    return _json_response(build_predictdb_post_payload(model_results, model_details=batch_model_details))
+    return _json_response(
+        build_predictdb_post_payload(model_results, model_details=batch_model_details),
+        status_code=batch_status_code,
+    )
 
 
 def make_predictdb_response(model_id, smiles=None, identifier=None, report_format="json"):
@@ -624,7 +643,8 @@ def make_predictdb_response(model_id, smiles=None, identifier=None, report_forma
     predictor = _get_request_predictor()
     try:
         pred = predictor.predictFromDB(model_id, smiles)
-    except ModelArtifactCacheUnavailableError:
+    except ModelArtifactCacheUnavailableError as exc:
+        capture_model_exception(exc, model=model_id)
         return JSONResponse(build_error_response(smiles, "model_storage_unavailable", "Model storage is temporarily unavailable"), status_code=503)
     except Exception as exc:
         logging.exception("Unhandled exception in single prediction for %s", smiles)
@@ -674,15 +694,60 @@ def make_experimental_db_response(identifier, report_format="json", dataset_name
             status_code=404,
         )
 
+
     
-    from util.exp_prop import fetch_property_values_grouped_by_chemical, write_results_to_html
-    from model_ws_db_utilities import getSession
     session = getSession()
 
     chemical=chemicals[0].get("chemical")   
     cid = chemical.get("cid")
     
     # print("cid",cid)
+    
+    
+    if not cid:
+        return _json_response(
+            build_error_response(identifier, "not_found", f"Could not find experimental data for {identifier}"),
+            status_code=404,
+        )
+
+    from db.project_data_store import get_project_repository, ProjectDataUnavailableError
+    try:
+        from util.exp_prop import fetch_property_values_grouped_by_chemical, write_results_to_html
+        repository = get_project_repository()
+        if repository is not None:
+            try:
+                data = fetch_property_values_grouped_by_chemical(repository, [cid], dataset_name)
+            finally:
+                if hasattr(repository, "close"):
+                    repository.close()
+        else:
+            # PostgreSQL is an explicit compatibility/export backend.
+            try:
+                session = getSession()
+                try:
+                    data = fetch_property_values_grouped_by_chemical(session, [cid], dataset_name)
+                finally:
+                    session.close()
+            except SQLAlchemyError as exc:
+                raise ProjectDataUnavailableError("Experimental data storage is unavailable") from exc
+    except (ImportError, ProjectDataUnavailableError):
+        logging.exception("Experimental data storage is unavailable")
+        return _json_response(
+            build_error_response(identifier, "experimental_storage_unavailable", "Experimental data storage is temporarily unavailable"),
+            status_code=503,
+        )
+
+    report_format = (report_format or "json").lower()
+    if report_format not in ("json", "html"):
+        report_format = "json"
+
+    if report_format == "html":
+        html = write_results_to_html(data, write_to_file=False, dataset_name=dataset_name, chemical=chemical)
+        return HTMLResponse(content=html)
+
+    return _json_response(data, status_code=200)
+    
+    
     
     omit_by_dtxcid_dpc = dataset_name is None # sometimes the datapoint contributers will be different chemical with the same qsar smiles (e.g. a salt of the parent)
     data = fetch_property_values_grouped_by_chemical(session, [cid], dataset_name, omit_by_dtxcid_dpc)
@@ -694,6 +759,8 @@ def make_experimental_db_response(identifier, report_format="json", dataset_name
     # print(json.dumps(data, indent=4))
     # print(json.dumps(chemical, indent=4))
     # print(json.dumps(chemicals, indent=4))
+
+
 
     report_format = (report_format or "json").lower()
     if report_format not in ("json", "html"):

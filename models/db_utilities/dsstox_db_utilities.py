@@ -13,6 +13,7 @@ from sqlalchemy import text, bindparam
 
 from sqlalchemy.engine import URL
 import json
+from util.missing_dsstox_records import _load_missing_dsstox_records_from_resources
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -97,37 +98,6 @@ def exportRandomDsstoxSample():
     with open(OUTPUT_JSON, "w", encoding="utf-8") as f:
         json.dump(smiles_list, f, ensure_ascii=False, indent=2)
 
-
-def _load_missing_dsstox_records_from_resources():
-    """
-    Load resources/dict_missing_dsstox_records.json (under PROJECT_ROOT)
-    into the global dict_missing_dsstox_records.
-
-    - overwrite=True: replace the global dict with the file contents.
-    - overwrite=False: shallow-merge file contents into the global dict.
-
-    Returns the loaded/merged dictionary.
-    """
-    
-    project_root = os.getenv("PROJECT_ROOT")
-    if not project_root:
-        logging.warn("Error: PROJECT_ROOT environment variable is not set.")
-        return None
-
-    resources_dir = Path(project_root) / "resources"
-    json_path = resources_dir / "dict_missing_dsstox_records.json"
-
-    if not json_path.exists():
-        logging.warn(f"Missing file: {json_path}")
-        return None
-
-    try:
-        with open(json_path, "r", encoding="utf-8") as f:
-            return json.load(f)
-
-    except Exception as e:
-        logging.warn(f"Failed to read {json_path}: {e}")
-        return None
 
 def findMissingDsstoxRecordsInDatasets(dataset_names, fk_dsstox_snapshot_id=1):
     

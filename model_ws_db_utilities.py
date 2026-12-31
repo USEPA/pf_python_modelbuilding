@@ -5,6 +5,9 @@ import math
 import multiprocessing as mp
 import os
 import threading
+import time
+from copy import deepcopy
+from types import SimpleNamespace
 from io import BytesIO
 import pathlib
 import traceback
@@ -19,6 +22,7 @@ from util.preprocessing_cache import standardization_cache, descriptor_cache
 
 from db.mongo_cache import (
     cache_predictions,
+    enrich_cached_predictions,
     get_cached_predictions,
 )
 from db import model_cache
@@ -28,7 +32,7 @@ from util import predict_constants as pc
 from model_registry import models
 from models import df_utilities as dfu
 from models.ModelBuilder import Model
-from models.db_utilities.dsstox_db_utilities import _load_missing_dsstox_records_from_resources
+from util.missing_dsstox_records import _load_missing_dsstox_records_from_resources
 
 import StatsCalculator as stats
 import pandas as pd
@@ -39,10 +43,8 @@ from sklearn.neighbors import NearestNeighbors
 import numpy as np
 
 from util.units_converter import UnitsConverter
-from util.model_result_units import (
-    normalize_log_koc_model_details,
-    normalize_log_koc_prediction,
-)
+from util.model_result_units import get_display_units, normalize_model_details
+
 from util.indigo_utils import IndigoUtils
 from util.serialization_compat import deserialize_model, refresh_legacy_serialized_model
 from util.prediction_cache_key_utils import (
@@ -55,6 +57,15 @@ from util.prediction_cache_key_utils import (
     standardized_chemical_changes_identity,
 )
 from util.chemical_image_utils import build_render_image_url, get_render_smiles
+from util.report_cache_enrichment import (
+    REPORT_ENRICHMENT_VERSION,
+    enrich_model_details,
+    enrich_prediction_report,
+    model_details_need_enrichment,
+    prediction_report_missing_fields,
+    prediction_report_model_details,
+)
+from util.prediction_input_eligibility import prediction_input_refusal
 
 from utils import timer, print_first_row
 from applicability_domain import applicability_domain_utilities as adu
@@ -80,20 +91,7 @@ fk_dsstox_snapshot_id = 1  # DSSTOX Snapshot 04/23 (Physchem models were created
 # Following was created by models/db_utilities/dsstox_db_utilities.findMissingDsstoxRecordsInPhyschemModelDatasets()
 
 # dict_missing_dsstox_records=_load_missing_dsstox_records_from_resources()
-
 dict_missing_dsstox_records = None
-
-
-# dict_missing_dsstox_records = {    
-#                # "DTXCID001783033": {"smiles": "[H][C@]12[C@@H](Cl)[C@H](Cl)[C@](C(Cl)Cl)([C@@H](Cl)[C@@H]1Cl)C2(C)C(Cl)Cl"},#has no matching sid in dsstox
-#                "DTXCID201784601": {"smiles": "CC[C@@H]1CCC[C@H]1C", "sid": "DTXSID2075055", "casrn": "930-90-5", "name": "trans-1-Methyl-2-ethylcyclopentane"},
-#                "DTXCID401783809": {"smiles": "[H][C@]12CO[S@](=O)OC[C@@]1([H])[C@@]1(Cl)C(Cl)=C(Cl)[C@]2(Cl)C1(Cl)Cl", "sid": "DTXSID8037540", "casrn": "33213-65-9", "name": "Endosulfan II"},
-#                "DTXCID501782911": {"smiles": "CN1C[C@@]2(C=C)[C@@H]3C[C@H]4OC[C@@H]3[C@@H]1[C@@H]2[C@@]41C(=O)NC2=CC=CC=C12", "sid": "DTXSID40878487", "casrn": "509-15-9", "name": "Gelsemine"},
-#                "DTXCID501782985": {"smiles": "[H][C@]12CC(Cl)(Cl)[C@](CCl)([C@@H](Cl)[C@@H]1Cl)C2(CCl)CCl", "sid": "DTXSID80874069", "casrn": "51775-36-1", "name": "2,2,5-endo,6-exo,8,9,10-Heptachlorobornane"},
-#                "DTXCID501783733": {"smiles": "[H][C@]12O[C@@]1([H])[C@@]1([H])[C@@]([H])([C@H]2Cl)[C@@]2(Cl)C(Cl)=C(Cl)[C@]1(Cl)C2(Cl)Cl", "sid": "DTXSID1024126", "casrn": "1024-57-3", "name": "Heptachlor epoxide B"},
-#                "DTXCID601783831": {"smiles": "[H][C@]12CO[S@@](=O)OC[C@@]1([H])[C@@]1(Cl)C(Cl)=C(Cl)[C@]2(Cl)C1(Cl)Cl", "sid": "DTXSID9037539", "casrn": "959-98-8", "name": "Endosulfan I"},
-#                "DTXCID701521422": {"smiles": "[H][C@@]12CCCC[C@@]1([H])CCCC2", "sid": "DTXSID90883405", "casrn": "493-02-7", "name": "trans-Decahydronaphthalene"}}
-
 
 USE_TEMPORARY_MODEL_PLOTS = False
 
@@ -101,6 +99,10 @@ _MISSING_NEIGHBOR_DSS_TOX_CACHE = {}
 _MISSING_NEIGHBOR_DSS_TOX_LOCK = threading.Lock()
 _INDIGO_UTILS_LOCAL = threading.local()
 _POSTPROCESS_PREDICTOR = None
+_REPORT_ENRICHMENT_LOCK = threading.RLock()
+_REPORT_ENRICHMENT_BACKOFF = {}
+_REPORT_ENRICHMENT_RETRY_SECONDS = 60.0
+_REPORT_ENRICHMENT_BACKOFF_LIMIT = 128
 
 """
 Not completed:
@@ -147,6 +149,7 @@ def text(*args, **kwargs):
 def _reset_runtime_state_after_fork():
     global lock, _engine_lock, _engine, _session_factory
     global _MISSING_NEIGHBOR_DSS_TOX_LOCK, _INDIGO_UTILS_LOCAL, _POSTPROCESS_PREDICTOR
+    global _REPORT_ENRICHMENT_LOCK, _REPORT_ENRICHMENT_BACKOFF
 
     inherited_engine = _engine
     lock = threading.Lock()
@@ -154,6 +157,8 @@ def _reset_runtime_state_after_fork():
     _MISSING_NEIGHBOR_DSS_TOX_LOCK = threading.Lock()
     _INDIGO_UTILS_LOCAL = threading.local()
     _POSTPROCESS_PREDICTOR = None
+    _REPORT_ENRICHMENT_LOCK = threading.RLock()
+    _REPORT_ENRICHMENT_BACKOFF = {}
     _engine = None
     _session_factory = None
 
@@ -208,7 +213,12 @@ def _inchi_key_from_smiles_cached(smiles_string):
         return None
 
 
-def getEngine():
+def getEngine(backend=None):
+    selected = (backend or os.getenv("PREDICTOR_DATA_BACKEND", "mongo")).lower()
+    if selected == "mongo":
+        return None
+    if selected not in {"postgres", "postgresql", "sql"}:
+        raise ValueError("PREDICTOR_DATA_BACKEND must be mongo or postgres")
     global _engine, _session_factory, SQLAlchemyError
 
     if _engine is None:
@@ -238,12 +248,22 @@ def getEngine():
     return _engine
 
 
-def getSession():
+def getSession(backend=None, repository=None, version=None, split_revision="active"):
+    from db.project_data_store import get_project_repository, is_mongo_repository
+    selected = (backend or os.getenv("PREDICTOR_DATA_BACKEND", "mongo")).lower()
+    if selected == "mongo":
+        if repository is not None:
+            if not is_mongo_repository(repository):
+                raise TypeError("Expected a Mongo project repository")
+            return repository
+        options = {"backend": "mongo", "version": version}
+        if split_revision != "active":
+            options["split_revision"] = split_revision
+        return get_project_repository(**options)
+    if repository is not None:
+        raise ValueError("A Mongo repository cannot use the postgres backend")
     global _session_factory
-
-    if _session_factory is None:
-        getEngine()
-
+    getEngine(backend=selected)
     return _session_factory()
 
 
@@ -276,9 +296,43 @@ def _get_postprocess_predictor():
     return _POSTPROCESS_PREDICTOR
 
 
+
+def _mongo_initializer_reader(function):
+    """Route the public legacy readers using their supplied repository."""
+    from inspect import signature
+    parameters = signature(function)
+    @functools.wraps(function)
+    def reader(*args, **kwargs):
+        from db.project_data_store import is_mongo_repository
+        bound = parameters.bind(*args, **kwargs)
+        bound.apply_defaults()
+        session = bound.arguments.get("session")
+        owned = session is None and os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo"
+        if owned:
+            model = bound.arguments.get("model", bound.arguments.get("m"))
+            session = getSession(version=getattr(model, "_project_data_version", None),
+                                 split_revision=getattr(model, "_project_split_revision", None) if model is not None else "active")
+            bound.arguments["session"] = session
+        if not is_mongo_repository(session):
+            return function(*args, **kwargs)
+        try:
+            from db.mongo_initializer_data import read
+            return read(function.__name__, bound.arguments)
+        finally:
+            if owned:
+                session.close()
+    return reader
+
+
 class ModelInitializer:
     
-    def init_model(self, model_id):
+    def init_model(self, model_id, repository=None):
+
+        if repository is not None or (
+            os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo"
+            and os.getenv("PREDICTOR_DATA_VERSION")
+        ):
+            return self.initModel(model_id, repository=repository)
 
         with lock:
             if model_id in models:
@@ -301,6 +355,7 @@ class ModelInitializer:
 
         return model
 
+    @_mongo_initializer_reader
     def get_model_bytes(self, model_id, session):
         """
         This method allows for the fact that model bytes might be stored as separate rows for very large models
@@ -342,6 +397,7 @@ class ModelInitializer:
             logging.exception(f"Failed to read model bytes for model_id={model_id}")
             return None
 
+    @_mongo_initializer_reader
     def get_model_statistics(self, model: Model, session):
 
         sql = text("""
@@ -368,6 +424,7 @@ class ModelInitializer:
         except SQLAlchemyError as ex:
             print("error getting stats for modelId=" + str(model.modelId))
     
+    @_mongo_initializer_reader
     def get_predictions(self, session, model: Model, split_num, fk_splitting_id):
         
         logging.debug("Getting model training/prediction set TSVs")
@@ -394,6 +451,7 @@ class ModelInitializer:
         finally:
             session.close()
 
+    @_mongo_initializer_reader
     def get_cv_predictions(self, session, model: Model):
         sql = text("""
             SELECT dp.canon_qsar_smiles, dp.qsar_property_value, p.qsar_predicted_value, s.id
@@ -417,6 +475,7 @@ class ModelInitializer:
         finally:
             session.close()
 
+    @_mongo_initializer_reader
     def get_external_dataset_name(self, session, model: Model):
         if hasattr(model, "external_dataset_name") and model.external_dataset_name:
             return model.external_dataset_name
@@ -442,6 +501,7 @@ class ModelInitializer:
         finally:
             session.close()
 
+    @_mongo_initializer_reader
     def get_external_dataset_description(self, session, model: Model):
         if hasattr(model, "external_dataset_description") and model.external_dataset_description:
             return model.external_dataset_description
@@ -469,6 +529,7 @@ class ModelInitializer:
         finally:
             session.close()
 
+    @_mongo_initializer_reader
     def get_external_predictions(self, session, model: Model, external_dataset_name: str=None):
 
         logging.debug("Getting model external set TSVs")
@@ -498,6 +559,7 @@ class ModelInitializer:
         finally:
             session.close()
         
+    @_mongo_initializer_reader
     def get_dsstox_records_for_dataset_external(self, session, model: Model, external_dataset_name: str=None):
         try:
             # Get a connection from the session
@@ -538,6 +600,7 @@ class ModelInitializer:
             print(f"Exception occurred: {e}")
             return None
 
+    @_mongo_initializer_reader
     def get_model_details(self, m: Model, session):
         """
         Gets m meta data (except training and test set tsvs).
@@ -596,13 +659,32 @@ class ModelInitializer:
             model.unitsDisplay = pc.MG_L  # units that program office wants (Dashboard uses mol/L)
 
     # @timer
-    def initModel(self, model_id):
+    def initModel(self, model_id, repository=None):
+        if repository is not None:
+            from db.mongo_model_data import load_model
+            return load_model(repository, model_id)
+
+        mongo_source = os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo"
+        pinned_version = os.getenv("PREDICTOR_DATA_VERSION")
+        if mongo_source and pinned_version:
+            from db.project_data_store import get_project_repository, ProjectDataUnavailableError
+            from db.mongo_model_data import load_model
+            pinned = None
+            try:
+                pinned = get_project_repository(version=pinned_version)
+                return load_model(pinned, model_id)
+            except ProjectDataUnavailableError as exc:
+                raise model_cache.ModelArtifactCacheUnavailableError("Permanent Mongo model data is unavailable") from exc
+            finally:
+                if pinned is not None:
+                    pinned.close()
+
         if model_cache.model_artifact_cache_enabled():
             try:
                 cached_model = model_cache.read_model_snapshot(model_id)
             except model_cache.ModelArtifactCacheUnavailableError as exc:
                 logging.warning("Predictor model artifact cache unavailable for model_id=%s: %s", model_id, exc)
-                if not model_cache.postgres_fallback_enabled():
+                if not mongo_source and not model_cache.postgres_fallback_enabled():
                     raise
             else:
                 if cached_model is not None:
@@ -626,6 +708,25 @@ class ModelInitializer:
                     logging.info("Loaded model_id=%s from Mongo model artifact cache", model_id)
                     return cached_model
 
+        if mongo_source:
+            from db.project_data_store import get_project_repository, ProjectDataUnavailableError
+            from db.mongo_model_data import load_model
+            repository = None
+            try:
+                repository = get_project_repository()
+                model = load_model(repository, model_id)
+                if model is not None and model_cache.model_artifact_cache_enabled():
+                    try:
+                        model_cache.write_model_snapshot(model_id, model)
+                    except Exception:
+                        logging.warning("Permanent Mongo model loaded; artifact cache warming deferred")
+                return model
+            except ProjectDataUnavailableError as exc:
+                raise model_cache.ModelArtifactCacheUnavailableError("Permanent Mongo model data is unavailable") from exc
+            finally:
+                if repository is not None:
+                    repository.close()
+
         if not model_cache.postgres_fallback_enabled():
             logging.error("Model_id=%s not found in Mongo artifact cache and Postgres fallback is disabled", model_id)
             return None
@@ -644,7 +745,7 @@ class ModelInitializer:
     @timer
     def _init_model_from_postgres(self, model_id):
 
-        session = getSession()
+        session = getSession(backend="postgres")
         try:
             model_bytes = self.get_model_bytes(model_id, session)
 
@@ -715,6 +816,7 @@ class ModelInitializer:
             except Exception:
                 logging.exception(f"Failed to close DB session after initModel(model_id={model_id})")
     
+    @_mongo_initializer_reader
     def getQsarDtxcid(self, qsarSmiles, datasetName, session):
         
         sql = text("""
@@ -737,12 +839,14 @@ class ModelInitializer:
             print(e)
             return None
     
+    @_mongo_initializer_reader
     def getDtxsid(self, dtxcid, session):
         """
         Some of the dsstox records are missing because in dsstox there is no longer a matching dtxsid for given dtxcid
         """
         
-        session = getSession()
+        if session is None:
+            session = getSession(backend="postgres")
         
         sql = text("""
             select dr.dtxsid, dr.preferred_name from qsar_models.dsstox_records dr
@@ -765,6 +869,7 @@ class ModelInitializer:
             traceback.print_exc()
             return None
 
+    @_mongo_initializer_reader
     def get_dsstox_records_for_dataset(self, model: Model, session):
         """
         Gets the dsstox records for the dataset from res_qsar postgreSQL db (could also get from dsstox or a snapshot of dsstox)
@@ -865,6 +970,7 @@ class ModelInitializer:
             return None
 
     @staticmethod
+    @_mongo_initializer_reader
     def get_training_prediction_instances(session, model:Model):
         logging.debug("Getting model training/prediction set TSVs")
 
@@ -939,6 +1045,7 @@ class ModelInitializer:
             pass
     
     @staticmethod
+    @_mongo_initializer_reader
     def get_external_instances(session, model:Model):
         # TODO: Finish implementation
         logging.debug("Getting model external set TSVs")
@@ -1051,6 +1158,14 @@ class ModelInitializer:
         """
         Gets  list of available models with meta data
         """
+        if os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo":
+            from db.project_data_store import get_project_repository
+            from db.mongo_model_data import available_models
+            repository = get_project_repository()
+            try:
+                return available_models(repository)
+            finally:
+                repository.close()
         try:
             session = getSession()
 
@@ -1178,7 +1293,7 @@ class ModelDetails:
         self.datasetName = model.datasetName
         
         self.unitsModel = model.unitsModel
-        self.unitsDisplay = model.unitsDisplay
+        self.unitsDisplay = get_display_units(model.propertyName, model.unitsModel, model.unitsDisplay)
 
         self.urlQMRF = None
         self.urlExcelSummary = None
@@ -1575,7 +1690,7 @@ class ModelPredictor:
             return prediction
 
         prediction_with_details = dict(prediction)
-        prediction_with_details["modelDetails"] = model_details_dict
+        prediction_with_details["modelDetails"] = normalize_model_details(model_details_dict)
         return prediction_with_details
 
     @staticmethod
@@ -2194,31 +2309,181 @@ class ModelPredictor:
         return model_details_dict, model_error
 
     @staticmethod
-    def _read_model_details_cache(model_id, fileAPI):
-        if not model_cache.model_artifact_cache_enabled():
+    def _load_cached_report_model(model_id):
+        """Read report sources without prediction, descriptors, standardization or SQL."""
+        mongo_source = os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo"
+        pinned_version = os.getenv("PREDICTOR_DATA_VERSION") if mongo_source else None
+        if not pinned_version:
+            for key in (model_id, str(model_id), int(model_id)):
+                model = models.get(key)
+                if model is not None:
+                    return model
+            if model_cache.model_artifact_cache_enabled():
+                try:
+                    model = model_cache.read_model_snapshot(model_id)
+                except model_cache.ModelArtifactCacheUnavailableError:
+                    if not mongo_source:
+                        raise
+                    model = None
+                if model is not None:
+                    if str(getattr(model, "modelId", "")) == str(model_id):
+                        return model
+                    logging.warning("Ignoring mismatched report enrichment model for model_id=%s", model_id)
+        if not mongo_source:
             return None
+        from db.project_data_store import get_project_repository, ProjectDataUnavailableError
+        from db.mongo_model_data import load_model
+        repository = None
+        try:
+            repository = get_project_repository(version=pinned_version)
+            return load_model(repository, model_id)
+        except ProjectDataUnavailableError as exc:
+            raise model_cache.ModelArtifactCacheUnavailableError("Permanent Mongo report data is unavailable") from exc
+        finally:
+            if repository is not None:
+                repository.close()
+
+    @staticmethod
+    def _remember_report_enrichment_retry(key, original, enriched):
+        if key not in _REPORT_ENRICHMENT_BACKOFF and len(_REPORT_ENRICHMENT_BACKOFF) >= _REPORT_ENRICHMENT_BACKOFF_LIMIT:
+            _REPORT_ENRICHMENT_BACKOFF.pop(next(iter(_REPORT_ENRICHMENT_BACKOFF)))
+        _REPORT_ENRICHMENT_BACKOFF[key] = (
+            time.monotonic() + _REPORT_ENRICHMENT_RETRY_SECONDS,
+            deepcopy(original),
+            deepcopy(enriched),
+        )
+
+    def _enrich_cached_model_details(self, model_id, fileAPI, payload, report_version, model=None):
+        if (report_version >= REPORT_ENRICHMENT_VERSION
+                and normalize_model_details(payload) is payload
+                and not model_details_need_enrichment(payload)):
+            return payload
+
+        key = (str(model_id), fileAPI)
+        with _REPORT_ENRICHMENT_LOCK:
+            retry = _REPORT_ENRICHMENT_BACKOFF.get(key)
+            if (
+                model is None and retry is not None and time.monotonic() < retry[0]
+                and (payload == retry[1] or payload == retry[2])
+            ):
+                return deepcopy(retry[2])
+
+            enriched, changed = enrich_model_details(payload)
+            source_available = not model_details_need_enrichment(enriched)
+            if not source_available:
+                try:
+                    model = model if model is not None else self._load_cached_report_model(model_id)
+                    if model is not None:
+                        enriched, model_changed = enrich_model_details(enriched, model)
+                        changed = changed or model_changed
+                        source_available = not model_details_need_enrichment(enriched)
+                except model_cache.ModelArtifactCacheUnavailableError:
+                    logging.warning("Report enrichment source unavailable for model_id=%s; retaining cached data", model_id)
+
+            target_version = REPORT_ENRICHMENT_VERSION if source_available else 0
+            persisted = False
+            if changed or target_version != report_version:
+                try:
+                    persisted = model_cache.update_model_details_if_unchanged(
+                        model_id, fileAPI, payload, enriched, report_version=target_version,
+                    )
+                except model_cache.ModelArtifactCacheUnavailableError:
+                    logging.warning("Could not persist report enrichment for model_id=%s; retaining cached response", model_id)
+
+            # A concurrent reader may already hold the old document even after
+            # this write succeeds. Reuse the result for that exact source too.
+            self._remember_report_enrichment_retry(
+                key, enriched if persisted and not source_available else payload, enriched,
+            )
+            return enriched
+
+    def _rebuild_missing_model_details_cache(self, model_id, fileAPI):
+        """Reconstruct missing report metadata using only the cached model."""
+        key = (str(model_id), fileAPI)
+        with _REPORT_ENRICHMENT_LOCK:
+            retry = _REPORT_ENRICHMENT_BACKOFF.get(key)
+            if retry is not None and retry[1] is None and time.monotonic() < retry[0]:
+                return deepcopy(retry[2])
+            try:
+                model = self._load_cached_report_model(model_id)
+                if model is None:
+                    self._remember_report_enrichment_retry(key, None, None)
+                    return None
+                wrapper = getattr(model, "_model_details_cache", None)
+                source = wrapper.get("payload") if isinstance(wrapper, dict) else None
+                payload, _ = enrich_model_details(source if isinstance(source, dict) else {}, model)
+                # Link generation only formats cached identifiers and the API URL.
+                details = SimpleNamespace(**payload)
+                self.addLinks(details, fileAPI)
+                payload = vars(details)
+                version = REPORT_ENRICHMENT_VERSION if not model_details_need_enrichment(payload) else 0
+                if model_cache.model_artifact_cache_enabled():
+                    try:
+                        created = model_cache.write_model_details_if_absent(
+                            model_id, fileAPI, payload, report_version=version,
+                        )
+                        if not created:
+                            current, current_version = model_cache.read_model_details(
+                                model_id, fileAPI, include_report_version=True,
+                            )
+                            if current is not None:
+                                payload = self._enrich_cached_model_details(
+                                    model_id, fileAPI, current, current_version, model=model,
+                                )
+                    except model_cache.ModelArtifactCacheUnavailableError:
+                        logging.warning("Could not persist rebuilt modelDetails for model_id=%s; retaining cached response", model_id)
+                self._remember_report_enrichment_retry(key, None, payload)
+                return payload
+            except Exception:
+                logging.exception("Could not rebuild cached modelDetails for model_id=%s; retaining cached response", model_id)
+                self._remember_report_enrichment_retry(key, None, None)
+                return None
+
+    def _read_model_details_cache(self, model_id, fileAPI):
+        if os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo" and os.getenv("PREDICTOR_DATA_VERSION"):
+            return None
+        if not model_cache.model_artifact_cache_enabled():
+            return self._rebuild_missing_model_details_cache(model_id, fileAPI)
 
         try:
-            cached_model_details = model_cache.read_model_details(model_id, fileAPI)
+            cached_model_details, report_version = model_cache.read_model_details(
+                model_id, fileAPI, include_report_version=True,
+            )
         except model_cache.ModelArtifactCacheUnavailableError as exc:
             logging.warning(
                 "Predictor model details cache unavailable for model_id=%s: %s",
                 model_id,
                 exc,
             )
-            return None
+            return self._rebuild_missing_model_details_cache(model_id, fileAPI)
 
-        if cached_model_details is not None:
+        if cached_model_details is None:
+            return self._rebuild_missing_model_details_cache(model_id, fileAPI)
+        else:
             logging.info("Loaded modelDetails model_id=%s from Mongo model details cache", model_id)
-        return normalize_log_koc_model_details(cached_model_details, model_id)
+            try:
+                cached_model_details = self._enrich_cached_model_details(
+                    model_id, fileAPI, cached_model_details, report_version,
+                )
+            except Exception:
+                logging.exception("Could not enrich cached modelDetails for model_id=%s; retaining cached response", model_id)
+                with _REPORT_ENRICHMENT_LOCK:
+                    self._remember_report_enrichment_retry(
+                        (str(model_id), fileAPI), cached_model_details, cached_model_details,
+                    )
+        return self._refresh_model_file_links(normalize_model_details(cached_model_details), model_id, fileAPI)
 
     @staticmethod
-    def _write_model_details_cache(model_id, fileAPI, model_details_dict):
+    def _write_model_details_cache(model_id, fileAPI, model_details_dict, report_version=REPORT_ENRICHMENT_VERSION):
+        if os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo" and os.getenv("PREDICTOR_DATA_VERSION"):
+            return
         if not model_cache.model_artifact_cache_enabled() or not model_details_dict:
             return
 
         try:
-            model_cache.write_model_details(model_id, fileAPI, model_details_dict)
+            model_cache.write_model_details(
+                model_id, fileAPI, model_details_dict, report_version=report_version,
+            )
             logging.info("Stored modelDetails model_id=%s in Mongo model details cache", model_id)
         except model_cache.ModelArtifactCacheUnavailableError as exc:
             logging.warning(
@@ -2232,7 +2497,38 @@ class ModelPredictor:
     def _get_model_details_dict(self, model, fileAPI):
         cache = getattr(model, "_model_details_cache", None)
         if isinstance(cache, dict) and cache.get("file_api") == fileAPI:
-            return normalize_log_koc_model_details(cache["payload"], model.modelId)
+            payload = cache["payload"]
+            if cache.get("enrichment_retry_after", 0) > time.monotonic():
+                return self._refresh_model_file_links(normalize_model_details(payload), model.modelId, fileAPI)
+            if (cache.get("report_version", 0) < REPORT_ENRICHMENT_VERSION
+                    or normalize_model_details(payload) is not payload
+                    or model_details_need_enrichment(payload)):
+                persisted_payload = None
+                pinned_source = os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo" and bool(os.getenv("PREDICTOR_DATA_VERSION"))
+                if model_cache.model_artifact_cache_enabled() and not pinned_source:
+                    try:
+                        persisted_payload, persisted_version = model_cache.read_model_details(
+                            model.modelId, fileAPI, include_report_version=True,
+                        )
+                    except model_cache.ModelArtifactCacheUnavailableError:
+                        logging.warning("Model details storage unavailable for model_id=%s; enriching local metadata", model.modelId)
+                if persisted_payload is not None:
+                    payload = self._enrich_cached_model_details(
+                        model.modelId, fileAPI, persisted_payload, persisted_version, model=model,
+                    )
+                else:
+                    payload, _ = enrich_model_details(payload, model)
+                    self._write_model_details_cache(
+                        model.modelId, fileAPI, payload,
+                        report_version=REPORT_ENRICHMENT_VERSION if not model_details_need_enrichment(payload) else 0,
+                    )
+                complete = not model_details_need_enrichment(payload)
+                model._model_details_cache = {
+                    "file_api": fileAPI, "payload": payload,
+                    "report_version": REPORT_ENRICHMENT_VERSION if complete else 0,
+                    "enrichment_retry_after": 0 if complete else time.monotonic() + _REPORT_ENRICHMENT_RETRY_SECONDS,
+                }
+            return self._refresh_model_file_links(normalize_model_details(payload), model.modelId, fileAPI)
 
         modelDetails = ModelDetails(model)
 
@@ -2246,19 +2542,58 @@ class ModelPredictor:
         self.addLinks(modelDetails, fileAPI)
         self.addPerformance(modelDetails)
         
-        modelDetails.performance["train"]["N"] = model.num_training
-        modelDetails.performance["fiveFoldICV"]["N"] = model.num_training
-        modelDetails.performance["external"]["N"] = model.num_prediction  # TODO: rename to prediction 
+        modelDetails.performance["train"]["N"] = getattr(model, "num_training", None)
+        modelDetails.performance["fiveFoldICV"]["N"] = getattr(model, "num_training", None)
+        modelDetails.performance["external"]["N"] = getattr(model, "num_prediction", None)  # TODO: rename to prediction
 
         # TODO later will have separate external set which is separate from prediction set 
         # if model.num_external is not None:
         #     modelDetails.performance["external"]["n"] = model.num_external
 
         payload = dict(modelDetails.__dict__)
-        payload = normalize_log_koc_model_details(payload, model.modelId)
-        model._model_details_cache = {"file_api": fileAPI, "payload": payload}
-        self._write_model_details_cache(model.modelId, fileAPI, payload)
+        payload, _ = enrich_model_details(payload, model)
+        complete = not model_details_need_enrichment(payload)
+        model._model_details_cache = {
+            "file_api": fileAPI, "payload": payload,
+            "report_version": REPORT_ENRICHMENT_VERSION if complete else 0,
+            "enrichment_retry_after": 0 if complete else time.monotonic() + _REPORT_ENRICHMENT_RETRY_SECONDS,
+        }
+        self._write_model_details_cache(
+            model.modelId, fileAPI, payload, report_version=model._model_details_cache["report_version"],
+        )
         return payload
+
+    @staticmethod
+    def _concrete_prediction_cache_key(matched_key, cached_predictions):
+        if "*" not in matched_key:
+            return matched_key
+        prefix, suffix = matched_key.split("*", 1)
+        original = cached_predictions[matched_key]
+        for key, value in cached_predictions.items():
+            if (
+                "*" not in key and key.startswith(prefix) and key.endswith(suffix)
+                and value is original
+            ):
+                return key
+        return None
+
+    def _enrich_cached_prediction_results(self, cached_rows, cached_predictions, results, model_details, smiles_list):
+        updates = {}
+        for index, matched_key, original in cached_rows:
+            source = self._prediction_to_obj(original)
+            enriched, changed = enrich_prediction_report(
+                source, model_details,
+            )
+            if not changed:
+                continue
+            results[index] = self._prediction_from_cached_value_for_smiles(
+                enriched, smiles_list[index],
+            )
+            concrete_key = self._concrete_prediction_cache_key(matched_key, cached_predictions)
+            if concrete_key is not None:
+                updates.setdefault(concrete_key, (concrete_key, original, enriched))
+        if updates:
+            enrich_cached_predictions(list(updates.values()))
 
     @staticmethod
     def _build_report_dict(
@@ -2372,27 +2707,50 @@ class ModelPredictor:
 
         return results
 
+    @staticmethod
+    def _unknown_applicability_domain_result(applicability_domain_name, reasoning):
+        result = {
+            "AD": None, "adMethod": {"name": applicability_domain_name},
+            "conclusion": "Unknown", "reasoning": reasoning,
+        }
+        if applicability_domain_name == pc.Applicability_Domain_TEST_Fragment_Counts:
+            result["fragment_table"] = []
+        else:
+            result["analogs"] = []
+        return result
+
     def _build_applicability_domain_result_from_row(self, model, applicability_domain_name, row, ad_cutoff):
         ad_value = row.get("AD")
         if isinstance(ad_value, np.generic):
             ad_value = ad_value.item()
+        if not isinstance(ad_value, bool):
+            ad_value = None
 
         results = {
             "AD": ad_value,
             "adMethod": {"name": applicability_domain_name},
         }
-
-        if 'ids' in row.index and "distances" in row.index:
-            analogs_ad = list(row["ids"])
-            distances = list(row["distances"])
-            results.update({"analogs": analogs_ad, "distances": distances, "AD_Cutoff": ad_cutoff})
+        if ad_value is None and applicability_domain_name != pc.Applicability_Domain_TEST_Fragment_Counts:
+            reason = row.get("reasoning")
+            if isinstance(reason, str) and reason:
+                return self._unknown_applicability_domain_result(applicability_domain_name, reason)
 
         if applicability_domain_name == pc.Applicability_Domain_TEST_Embedding_Euclidean \
          or applicability_domain_name == pc.Applicability_Domain_TEST_All_Descriptors_Euclidean:
+            sequence_types = (list, tuple, np.ndarray, pd.Series)
+            if not isinstance(row.get("ids"), sequence_types) or not isinstance(row.get("distances"), sequence_types):
+                return self._unknown_applicability_domain_result(applicability_domain_name, "Neighbor IDs or distances are unavailable")
+            analogs_ad, distances = list(row["ids"]), list(row["distances"])
+            if len(analogs_ad) != len(distances) or not distances or any(
+                not isinstance(value, (int, float, np.number)) or not np.isfinite(value) or value < 0
+                for value in distances
+            ):
+                return self._unknown_applicability_domain_result(applicability_domain_name, "Neighbor distances are missing or invalid")
+            results.update({"analogs": analogs_ad, "distances": distances, "AD_Cutoff": ad_cutoff})
             distances = results.get("distances", [])
             results["adMethod"]["description"] = 'Whether or not the average Euclidean distance of the three closest training set neighbors exceeds a cutoff defined so that 95% of the training set is within the AD'
 
-            if distances and ad_cutoff is not None:
+            if distances and isinstance(ad_cutoff, (int, float, np.number)) and np.isfinite(ad_cutoff) and ad_value is not None:
                 results["value"] = sum(distances) / len(distances)
                 if ad_value is True:
                     results["conclusion"] = "Inside"
@@ -2401,6 +2759,7 @@ class ModelPredictor:
                     results["conclusion"] = "Outside"
                     results["reasoning"] = f"Avg. distance ({results['value']:.2f}) > {ad_cutoff:.2f}"
             else:
+                results["AD"] = None
                 results["value"] = None
                 results["conclusion"] = "Unknown"
                 results["reasoning"] = "No neighbor distances available"
@@ -2412,32 +2771,48 @@ class ModelPredictor:
 
         elif applicability_domain_name == pc.Applicability_Domain_TEST_Fragment_Counts:
             results["adMethod"]["description"] = 'Whether the TEST fragments are within the training set range'
-            results["fragment_table"] = row.get("fragment_table")
-
-            if ad_value is True:
-                results["conclusion"] = "Inside"
-                results["reasoning"] = "Fragments in test chemical are within the training set ranges"
-            else:
-                results["conclusion"] = "Outside"
-                results["reasoning"] = "Fragments in test chemical are NOT within the training set ranges"
-
-            if 'gcm' in model.modelMethod:
-                have_missing_fragment_in_model = False
-                for fragment in results["fragment_table"]:
-                    if fragment["fragment"] not in model.embedding:
-                        have_missing_fragment_in_model = True
-                        fragment["fragment"] += "**"
-                if have_missing_fragment_in_model:
-                    results["conclusion"] = "Outside"
-                    results["reasoning"] = "Have fragment in test chemical that is NOT included in the model"
-
-            for fragment in results["fragment_table"]:
-                if fragment['test_value'] < fragment['training_min'] or fragment['test_value'] > fragment['training_max']:
+            table = row.get("fragment_table")
+            reason = row.get("reasoning")
+            reason = reason if isinstance(reason, str) and reason else "TEST fragment values are unavailable"
+            if not isinstance(table, (list, tuple)):
+                return self._unknown_applicability_domain_result(applicability_domain_name, reason)
+            # Report decoration must not mutate the strategy output or a cached
+            # fragment table reused for another chemical/model.
+            table = [dict(fragment) for fragment in table if isinstance(fragment, dict)]
+            if len(table) != len(row.get("fragment_table")):
+                return self._unknown_applicability_domain_result(applicability_domain_name, "Malformed TEST fragment entries")
+            results["fragment_table"] = table
+            embedding = getattr(model, "embedding", None)
+            embedded = {adu.adm.TESTFragmentCounts._column_key(name) for name in (embedding if embedding is not None else [])}
+            gcm = 'gcm' in str(getattr(model, "modelMethod", "")).lower()
+            outside, missing_model_fragment, unavailable = False, False, not table
+            for fragment in table:
+                name, value = fragment.get("fragment"), fragment.get("test_value")
+                if not isinstance(name, str) or not isinstance(value, (int, float, np.number)) or not np.isfinite(value) or value <= 0:
+                    unavailable = True
+                    continue
+                if gcm and adu.adm.TESTFragmentCounts._column_key(name) not in embedded:
+                    missing_model_fragment = outside = True
+                    fragment["fragment"] = name + "**"
+                minimum, maximum = fragment.get("training_min"), fragment.get("training_max")
+                if not all(isinstance(bound, (int, float, np.number)) and np.isfinite(bound) for bound in (minimum, maximum)):
+                    unavailable = True
+                elif value < minimum or value > maximum:
+                    outside = True
                     if "*" not in fragment["fragment"]:
                         fragment["fragment"] += "*"
+            if outside or (ad_value is False and table and not unavailable):
+                results.update(AD=False, conclusion="Outside", reasoning=(
+                    "Have fragment in test chemical that is NOT included in the model" if missing_model_fragment
+                    else "Fragments in test chemical are NOT within the training set ranges"))
+            elif ad_value is None or unavailable:
+                results.update(AD=None, conclusion="Unknown", reasoning=reason)
+            else:
+                results.update(AD=True, conclusion="Inside", reasoning="Fragments in test chemical are within the training set ranges")
 
         else:
-            print("handle " + applicability_domain_name + " in determineApplicabilityDomain()")
+            results.update(conclusion="Inside" if ad_value is True else "Outside" if ad_value is False else "Unknown",
+                           reasoning="Applicability-domain criterion evaluated" if ad_value is not None else "Applicability-domain result unavailable")
 
         return results
 
@@ -2446,61 +2821,71 @@ class ModelPredictor:
         if df_prediction is None or df_prediction.empty:
             return []
     
-        if applicability_domain_name == pc.Applicability_Domain_TEST_Embedding_Euclidean:
-            fast_results = self._fast_test_embedding_euclidean_ad_batch(model, applicability_domain_name, df_prediction)
-            if fast_results is not None:
-                return fast_results
+        row_count = len(df_prediction.index)
+        unknown = lambda reason: self._unknown_applicability_domain_result(applicability_domain_name, reason)
+        try:
+            if applicability_domain_name == pc.Applicability_Domain_TEST_Embedding_Euclidean:
+                try:
+                    fast_results = self._fast_test_embedding_euclidean_ad_batch(model, applicability_domain_name, df_prediction)
+                except Exception:
+                    logging.warning("Fast AD calculation failed; retrying validated input rows. ad=%s", applicability_domain_name, exc_info=True)
+                    fast_results = None
+                if fast_results is not None:
+                    if not isinstance(fast_results, list) or len(fast_results) != row_count:
+                        return [unknown("AD output does not match input positions") for _ in range(row_count)]
+                    return [value if isinstance(value, dict) else unknown("Malformed AD result") for value in fast_results]
+            output, ad_cutoff = adu.generate_applicability_domain_with_preselected_descriptors_from_dfs(
+                train_df=model.df_training,
+                test_df=df_prediction,
+                remove_log_p=model.remove_log_p_descriptors,
+                embedding=model.embedding,
+                applicability_domain=applicability_domain_name,
+                filterColumnsInBothSets=True,
+            )
+        except Exception as exc:
+            logging.exception("Applicability-domain calculation failed; preserving predictions. ad=%s", applicability_domain_name)
+            return [unknown(f"Applicability domain could not be calculated ({type(exc).__name__})") for _ in range(row_count)]
     
-        output, ad_cutoff = adu.generate_applicability_domain_with_preselected_descriptors_from_dfs(
-            train_df=model.df_training,
-            test_df=df_prediction,
-            remove_log_p=model.remove_log_p_descriptors,
-            embedding=model.embedding,
-            applicability_domain=applicability_domain_name,
-            filterColumnsInBothSets=True,
-        )
-    
-        if output is None or output.empty:
-            return [
-                {
-                    "AD": False,
-                    "adMethod": {"name": applicability_domain_name},
-                }
-                for _ in range(len(df_prediction.index))
-            ]
-    
-        # Prefer explicit row-position alignment if present
+        if not isinstance(output, pd.DataFrame) or output.empty:
+            return [unknown("No applicability-domain result is available") for _ in range(row_count)]
+        if not output.columns.is_unique:
+            return [unknown("AD output contains ambiguous duplicate fields") for _ in range(row_count)]
+
+        # Row positions are authoritative. Chemical IDs are not unique and a
+        # sparse legacy result cannot safely be reindexed onto duplicate IDs.
+        aligned = {}
         if '_row_pos' in output.columns:
-            output = output.sort_values('_row_pos').reset_index(drop=True)
-    
-        # Fallback if output row count doesn't match input
-        if len(output.index) != len(df_prediction.index):
-            logging.warning(
-                "AD output row count mismatch; attempting to align by idTest where possible. "
-                "ad=%s output_rows=%s input_rows=%s",
-                applicability_domain_name,
-                len(output.index),
-                len(df_prediction.index),
-            )
-    
-            input_ids = df_prediction.iloc[:, 0].tolist()
-            if 'idTest' in output.columns:
-                output = output.set_index('idTest').reindex(input_ids).reset_index()
-            else:
-                output = output.iloc[:len(df_prediction.index)].copy()
-    
+            positions = pd.to_numeric(output['_row_pos'], errors='coerce')
+            duplicates = positions.duplicated(keep=False)
+            for ordinal, position in enumerate(positions):
+                if pd.notna(position) and np.isfinite(position) and float(position).is_integer() and 0 <= position < row_count and not duplicates.iloc[ordinal]:
+                    aligned[int(position)] = output.iloc[ordinal]
+        elif len(output.index) == row_count and (
+            'idTest' not in output.columns or output['idTest'].reset_index(drop=True).equals(df_prediction.iloc[:, 0].reset_index(drop=True))
+        ):
+            aligned = {position: output.iloc[position] for position in range(row_count)}
+        elif 'idTest' in output.columns:
+            input_ids = df_prediction.iloc[:, 0]
+            unique_input = ~input_ids.duplicated(keep=False)
+            unique_output = ~output['idTest'].duplicated(keep=False)
+            try:
+                by_id = {row['idTest']: row for _, row in output.loc[unique_output].iterrows()}
+                aligned = {position: by_id[identifier] for position, identifier in enumerate(input_ids)
+                           if unique_input.iloc[position] and identifier in by_id}
+            except (TypeError, ValueError):
+                aligned = {}
+
         results = []
-        for row_pos in range(len(df_prediction.index)):
-            row = output.iloc[row_pos]
-            results.append(
-                self._build_applicability_domain_result_from_row(
-                    model,
-                    applicability_domain_name,
-                    row,
-                    ad_cutoff,
-                )
-            )
-    
+        for position in range(row_count):
+            row = aligned.get(position)
+            if row is None:
+                results.append(unknown("AD result is missing or cannot be aligned to this input position"))
+                continue
+            try:
+                results.append(self._build_applicability_domain_result_from_row(model, applicability_domain_name, row, ad_cutoff))
+            except Exception as exc:
+                logging.exception("Malformed AD row; preserving this prediction. ad=%s row=%s", applicability_domain_name, position)
+                results.append(unknown(f"AD result could not be read ({type(exc).__name__})"))
         return results
     def _determine_applicability_domains_batch(self, model, df_prediction):
         row_count = 0 if df_prediction is None else len(df_prediction.index)
@@ -2738,13 +3123,14 @@ class ModelPredictor:
 
         uc = self._units_converter
         average_mass = chemical.get("averageMass")
+        display_units = get_display_units(model.propertyName, model.unitsModel, model.unitsDisplay)
 
         if model_results.experimentalValueUnitsModel is not None:
             model_results.experimentalValueUnitsDisplay = uc.convert_units(
                 model.propertyName,
                 model_results.experimentalValueUnitsModel,
                 model.unitsModel,
-                model.unitsDisplay,
+                display_units,
                 chemical["sid"],
                 average_mass,
             )
@@ -2753,16 +3139,16 @@ class ModelPredictor:
             model.propertyName,
             pred_value,
             model.unitsModel,
-            model.unitsDisplay,
+            display_units,
             chemical["sid"],
             average_mass,
         )
-        model_results.unitsDisplay = model.unitsDisplay
+        model_results.unitsDisplay = display_units
 
         if generate_report and (neighbor_results_training is None or neighbor_results_prediction is None):
             neighbor_results_training, neighbor_results_prediction = self.addNeighborsFromSets(model, model_results, df_prediction)
 
-        report = self._build_report_dict(
+        return self._build_report_dict(
             prepared_response_chemical if prepared_response_chemical is not None else chemical,
             model_details_dict,
             model_results,
@@ -2770,7 +3156,6 @@ class ModelPredictor:
             neighbor_results_prediction=neighbor_results_prediction,
             standardized_chemical=prepared_standardized_chemical,
         )
-        return normalize_log_koc_prediction(report, model.modelId)
 
     def _standardize_smiles_batch_subset(self, stdizer_api, smiles_list, model, split_depth=0):
         if len(smiles_list) == 1:
@@ -3189,22 +3574,34 @@ class ModelPredictor:
         if not smiles_list:
             return []
 
-        cache_keys = [self._build_prediction_cache_key(model_id, smiles=smiles) for smiles in smiles_list]
+        fileAPI = os.getenv("FILE_API_SERVER", pc.URL_LOCAL_FILE_API)
+        model_details_dict = self._read_model_details_cache(model_id, fileAPI)
+        descriptor_service = (model_details_dict or {}).get("descriptorService")
+        refusals = {index: refusal for index, smiles in enumerate(smiles_list)
+                    if (refusal := self._prediction_input_refusal(smiles, descriptor_service)) is not None}
+        cache_keys = [None if index in refusals else self._build_prediction_cache_key(model_id, smiles=smiles)
+                      for index, smiles in enumerate(smiles_list)]
         lookup_keys_by_index = [
-            self._build_prediction_cache_lookup_keys(model_id, smiles=smiles)
-            for smiles in smiles_list
+            [] if index in refusals else self._build_prediction_cache_lookup_keys(model_id, smiles=smiles)
+            for index, smiles in enumerate(smiles_list)
         ]
         lookup_keys = []
         for candidate_keys in lookup_keys_by_index:
             lookup_keys.extend(key for key in candidate_keys if key and key not in lookup_keys)
-        cached_predictions = get_cached_predictions(lookup_keys)
+        pinned_source = os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() == "mongo" and bool(os.getenv("PREDICTOR_DATA_VERSION"))
+        cached_predictions = {} if pinned_source or not lookup_keys else get_cached_predictions(lookup_keys)
 
         results = [None] * len(smiles_list)
         missing_indices = []
         missing_smiles = []
         missing_cache_keys = []
+        cached_rows = []
+        replacements = {}
 
         for idx, cache_key in enumerate(cache_keys):
+            if idx in refusals:
+                results[idx] = self._build_prediction_error_report(smiles_list[idx], None, refusals[idx]["message"])
+                continue
             matched_cache_key = None
             prediction = None
             for lookup_key in lookup_keys_by_index[idx]:
@@ -3212,7 +3609,33 @@ class ModelPredictor:
                 if prediction is not None:
                     matched_cache_key = lookup_key
                     break
+            if prediction is not None and "." in smiles_list[idx].split("|", 1)[0]:
+                # Historical caches may contain a desalted parent even when the
+                # current model/workflow refuses that disconnected input. Reuse
+                # the normal standardization path instead of granting a hit a
+                # different input policy. CX coordinate decimals are not dots
+                # between molecular components. Preserve the stored value for CAS.
+                replacements[idx] = (matched_cache_key, prediction)
+                prediction = None
             if prediction is not None:
+                full_report = self._prediction_to_obj(prediction)
+                embedded = full_report.get("modelDetails") if isinstance(full_report, dict) else None
+                details = model_details_dict or (embedded if isinstance(embedded, dict) else None)
+                service = (details or {}).get("descriptorService")
+                if not service:
+                    atomic = self._prediction_input_refusal(smiles_list[idx], "WebTEST")
+                    if atomic and atomic.get("details", {}).get("reason") == "single_heavy_atom_webtest":
+                        service = self._descriptor_service_for_cached_input(model_id)
+                        if not service:
+                            results[idx] = self._build_prediction_error_report(
+                                smiles_list[idx], None,
+                                "Model descriptor metadata is unavailable; this single-atom cached prediction cannot be validated.",
+                            )
+                            continue
+                refusal = self._prediction_input_refusal(smiles_list[idx], service)
+                if refusal:
+                    results[idx] = self._build_prediction_error_report(smiles_list[idx], None, refusal["message"])
+                    continue
                 prediction_obj = self._prediction_from_cached_value(prediction)
                 if matched_cache_key is not None and self._cached_prediction_conflicts_with_cache_key(matched_cache_key, prediction_obj):
                     logging.warning(
@@ -3221,31 +3644,54 @@ class ModelPredictor:
                         matched_cache_key,
                         smiles_list[idx],
                     )
+                    replacements[idx] = (matched_cache_key, prediction)
+                elif self._cached_source_eligible(full_report, service):
+                    enriched, _ = enrich_prediction_report(full_report, details)
+                    if prediction_report_missing_fields(enriched, details):
+                        replacements[idx] = (matched_cache_key, prediction)
+                    else:
+                        results[idx] = self._ensure_cached_prediction_uses_input_chemical(
+                            self._prediction_from_cached_value(enriched),
+                            smiles_list[idx],
+                        )
+                        cached_rows.append((idx, matched_cache_key, prediction))
+                        continue
                 else:
-                    results[idx] = self._ensure_cached_prediction_uses_input_chemical(
-                        prediction_obj,
-                        smiles_list[idx],
-                    )
-                    continue
+                    # A finite-graph cache key can alias a generalized source.
+                    # Regenerate the valid request rather than inherit it.
+                    replacements[idx] = (matched_cache_key, prediction)
 
             missing_indices.append(idx)
             missing_smiles.append(smiles_list[idx])
             missing_cache_keys.append(cache_key)
 
         model = None
-        model_details_dict = None
-        fileAPI = os.getenv("FILE_API_SERVER", pc.URL_LOCAL_FILE_API)
+        if model_details_dict is None or not all(model_details_dict.get(name) for name in ("propertyName", "unitsModel", "unitsDisplay")):
+            for _, _, original in cached_rows:
+                cached_report = self._prediction_to_obj(original)
+                embedded = cached_report.get("modelDetails") if isinstance(cached_report, dict) else None
+                if isinstance(embedded, dict) and str(embedded.get("modelId", model_id)) == str(model_id):
+                    if model_details_dict is None:
+                        model_details_dict, _ = enrich_model_details(embedded)
+                    else:
+                        model_details_dict = prediction_report_model_details(cached_report, model_details_dict)
+                    break
 
-        if include_model_details:
-            model_details_dict = self._read_model_details_cache(model_id, fileAPI)
-
-        if missing_indices or (include_model_details and model_details_dict is None):
+        if missing_indices:
             model, resolved_model_details_dict, model_error = self._resolve_model_context(model_id, fileAPI)
             if model_details_dict is None:
                 model_details_dict = resolved_model_details_dict
             if model is None:
                 for idx, smiles in zip(missing_indices, missing_smiles):
                     results[idx] = self._build_prediction_error_report(smiles, None, model_error)
+
+                if cached_rows:
+                    try:
+                        self._enrich_cached_prediction_results(
+                            cached_rows, cached_predictions, results, model_details_dict, smiles_list,
+                        )
+                    except Exception:
+                        logging.exception("Could not enrich cached predictions for model_id=%s; retaining cached response", model_id)
 
                 if include_model_details and model_details_dict:
                     results = [
@@ -3254,6 +3700,18 @@ class ModelPredictor:
                         for prediction in results
                     ]
                 return results
+
+        if missing_indices:
+            retained = []
+            for index, smiles, cache_key in zip(missing_indices, missing_smiles, missing_cache_keys):
+                refusal = self._prediction_input_refusal(smiles, getattr(model, "descriptorService", None))
+                if refusal is not None:
+                    results[index] = self._build_prediction_error_report(smiles, None, refusal["message"])
+                else:
+                    retained.append((index, smiles, cache_key))
+            missing_indices = [row[0] for row in retained]
+            missing_smiles = [row[1] for row in retained]
+            missing_cache_keys = [row[2] for row in retained]
 
         if missing_indices:
             standardized_results = self._standardize_smiles_batch(STDIZER_API, missing_smiles, model)
@@ -3266,14 +3724,37 @@ class ModelPredictor:
                 generate_report=True,
             )
             cache_entries = []
+            repaired_entries = []
             
             for idx, cache_key, prediction in zip(missing_indices, missing_cache_keys, generated_results):
                 prediction_obj = self._prediction_from_cached_value(prediction)
+                prediction_obj, _ = enrich_prediction_report(prediction_obj, model_details_dict)
+                missing = prediction_report_missing_fields(prediction_obj, model_details_dict)
+                if missing:
+                    prediction_obj = self._build_prediction_error_report(
+                        smiles_list[idx], None, "Prediction report could not be completed: " + ", ".join(missing),
+                    )
                 results[idx] = prediction_obj
-                if cache_key is not None:
+                if idx in replacements:
+                    matched_key, original = replacements[idx]
+                    concrete_key = self._concrete_prediction_cache_key(matched_key, cached_predictions)
+                    if concrete_key is not None:
+                        repaired_entries.append((concrete_key, original, prediction_obj))
+                elif cache_key is not None:
                     cache_entries.append((cache_key, prediction_obj))
 
-            cache_predictions(cache_entries)
+            if not pinned_source:
+                cache_predictions(cache_entries)
+                if repaired_entries:
+                    enrich_cached_predictions(repaired_entries)
+
+        if cached_rows:
+            try:
+                self._enrich_cached_prediction_results(
+                    cached_rows, cached_predictions, results, model_details_dict, smiles_list,
+                )
+            except Exception:
+                logging.exception("Could not enrich cached predictions for model_id=%s; retaining cached response", model_id)
 
         if include_model_details and model_details_dict:
             results = [
@@ -3282,7 +3763,46 @@ class ModelPredictor:
                 for prediction in results
             ]
 
-        return [normalize_log_koc_prediction(prediction, model_id) for prediction in results]
+        return results
+
+    @staticmethod
+    def _prediction_input_refusal(smiles, descriptor_service=None):
+        engine = getattr(_INDIGO_UTILS_LOCAL, "eligibility_engine", None)
+        if engine is None:
+            engine = _INDIGO_UTILS_LOCAL.eligibility_engine = Indigo()
+        return prediction_input_refusal(smiles, descriptor_service, load_molecule=engine.loadMolecule)
+
+    @staticmethod
+    def _descriptor_service_for_cached_input(model_id):
+        if os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() != "mongo":
+            return None
+        from db.project_data_store import get_project_repository, ProjectDataUnavailableError
+        from db.mongo_model_data import get_model_descriptor_service
+        repository = None
+        try:
+            repository = get_project_repository()
+            return get_model_descriptor_service(repository, model_id)
+        except ProjectDataUnavailableError:
+            return None
+        finally:
+            if repository is not None:
+                repository.close()
+
+    @classmethod
+    def _cached_source_eligible(cls, report, descriptor_service=None):
+        if not isinstance(report, dict):
+            return False
+        found_source = False
+        for name in ("chemicalIdentifiers", "chemical", "standardizedChemical"):
+            chemical = report.get(name)
+            if isinstance(chemical, dict):
+                for field in ("smiles", "canonicalSmiles"):
+                    smiles = chemical.get(field)
+                    if isinstance(smiles, str) and smiles.strip():
+                        found_source = True
+                        if cls._prediction_input_refusal(smiles, descriptor_service):
+                            return False
+        return found_source
 
     @timer
     def predictFromDB(self, model_id, smiles, include_model_details=True):
@@ -3435,14 +3955,15 @@ class ModelPredictor:
                 modelResults.experimentalValueUnitsModel = matching_row_test['Property'].values[0]
                 modelResults.experimentalValueSet = "Test"
                 
-        if modelResults.experimentalValueSet is None: 
-            if neighborResultsTraining is not None:
-                if neighborResultsTraining["neighbors"][0]["cid"] == chemical["cid"]:
-                        modelResults.experimentalValueSet = "Training"
-                        modelResults.experimentalValueUnitsModel = neighborResultsTraining["neighbors"][0]["exp"]
-                elif neighborResultsPrediction["neighbors"][0]["cid"] == chemical["cid"]:
-                        modelResults.experimentalValueSet = "Test"
-                        modelResults.experimentalValueUnitsModel = neighborResultsPrediction["neighbors"][0]["exp"]
+        if modelResults.experimentalValueSet is None:
+            cid = chemical.get("cid")
+            if isinstance(cid, str) and cid.strip() and cid != "N/A":
+                for set_name, report in (("Training", neighborResultsTraining), ("Test", neighborResultsPrediction)):
+                    neighbors = (report or {}).get("neighbors") or []
+                    if neighbors and neighbors[0].get("cid") == cid and neighbors[0].get("exp") is not None:
+                        modelResults.experimentalValueSet = set_name
+                        modelResults.experimentalValueUnitsModel = neighbors[0]["exp"]
+                        break
         
         # logging.info(f"experimentalValueSet={modelResults.experimentalValueSet}")        
         # logging.info(f"experimentalValueUnitsModel={ modelResults.experimentalValueUnitsModel}")
@@ -3743,7 +4264,7 @@ class ModelPredictor:
 
         return prediction, 200
     
-    def addLinks(self, modelDetails, file_api=pc.URL_CTX_API):
+    def addLinks(self, modelDetails, file_api=pc.URL_CTX_API, available_types=None):
         modelId = str(modelDetails.modelId)
     
         from util.web_utils import append_query
@@ -3774,6 +4295,13 @@ class ModelPredictor:
                 modelDetails.imgSrcPlotHistogram = append_query(base, {"type_id": 4, "model_id": modelId})
                 modelDetails.urlQMRF = append_query(base, {"type_id": 1, "model_id": modelId})
                 modelDetails.urlExcelSummary = append_query(base, {"type_id": 2, "model_id": modelId})
+                from util.get_model_file import available_model_file_types
+                available = available_types if available_types is not None else available_model_file_types(modelId)
+                if available is not None:
+                    for type_id, field in ((1, "urlQMRF"), (2, "urlExcelSummary"),
+                                           (3, "imgSrcPlotScatter"), (4, "imgSrcPlotHistogram")):
+                        if type_id not in available:
+                            setattr(modelDetails, field, None)
     
             else:
                 logging.error(f"Invalid file_api: {file_api}")
@@ -3781,6 +4309,18 @@ class ModelPredictor:
         else:
             # TODO: generate plots inline and embed as data URLs if no API is available
             pass
+
+    def _refresh_model_file_links(self, payload, model_id, file_api):
+        if not isinstance(payload, dict) or "api/predictor_models/model/file" not in str(file_api):
+            return payload
+        from util.get_model_file import available_model_file_types
+        available = available_model_file_types(model_id)
+        if available is None:
+            return payload
+        links = SimpleNamespace(modelId=model_id)
+        self.addLinks(links, file_api, available_types=available)
+        fields = ("urlQMRF", "urlExcelSummary", "imgSrcPlotScatter", "imgSrcPlotHistogram")
+        return {**payload, **{field: getattr(links, field, payload.get(field)) for field in fields}}
 
     @timer
     def standardizeStructure(self, stdizer_api, smiles, model: Model):

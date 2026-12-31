@@ -24,6 +24,8 @@ from util.chemical_image_utils import resolve_report_image_src
 from util import predict_constants as pc
 
 urlChemicalDetails = "https://comptox.epa.gov/dashboard/chemical/details/"
+urlExperimentalApi="/api/predictor_models/experimental"
+
 
 import numpy as np
 import base64, io
@@ -51,7 +53,7 @@ def createAnalogTile(analog, i, md, align):
 
     if add_exp_link:
         exp_url = (
-            f"/api/experimental?report_format=html"
+            f"{urlExperimentalApi}?report_format=html"
             f"&identifier={quote(str(cid))}"
             f"&dataset_name={quote(str(dataset_name))}"
         )
@@ -192,33 +194,26 @@ class ReportCreator:
         
                     with tr():
                         my_td = td()
-        
-                        my_td += b("Model name:"), " " + md["modelName"]
-                        link_qmrf = md["urlQMRF"]
-                        link_excel = md["urlExcelSummary"]
-        
-                        my_td += " ("
-                        my_td += a(
-                            "QMRF",
-                            href=link_qmrf,
-                            title="Model summary in QSAR Model Reporting Format",
-                            target="_blank",
-                        )
-                        my_td += ", "
-                        my_td += a(
-                            "Excel summary",
-                            href=link_excel,
-                            title="All model details in Excel format",
-                            target="_blank",
-                        )
-                        my_td += ")", br()
-        
-                        my_td += b("Model method:"), a(
-                            md["modelMethod"],
-                            title=md["modelMethodDescription"],
-                            href=md["modelMethodDescriptionURL"],
-                            target="_blank",
-                        ), br()
+    
+                        # my_td += b("Model name:"), " " + md["modelName"], br()
+                        
+                        my_td += b("Model name:"), " " + md["modelName"],
+                        
+                        # link_qmrf = model_file_api + "?modelId="+report["modelDetails"].modelId+"&typeId=1"
+                        # link_excel = model_file_api + "?modelId="+report["modelDetails"].modelId+"&typeId=2"
+                        links = [(md.get("urlQMRF"), 'QMRF', 'Model summary in QSAR Model Reporting Format'),
+                                 (md.get("urlExcelSummary"), 'Excel summary', 'All model details in Excel format')]
+                        links = [link for link in links if link[0]]
+                        if links:
+                            my_td += " ("
+                            for index, (url, label, title) in enumerate(links):
+                                if index:
+                                    my_td += ", "
+                                my_td += a(label, href=url, title=title, target="_blank")
+                            my_td += ")"
+                        my_td += br()
+                        
+                        my_td += b("Model method:"), a(md["modelMethod"], title=md["modelMethodDescription"], href=md["modelMethodDescriptionURL"], target="_blank"), br()
                         my_td += b("Model source:"), " " + md["modelSource"], br()
         
                         my_td += b("Property name:"), " " + md["propertyName"], br()
@@ -237,7 +232,7 @@ class ReportCreator:
                                 dataset_name = md.get("datasetName", "")
         
                                 exp_url = (
-                                    f"/api/experimental?report_format=html"
+                                    f"{urlExperimentalApi}?report_format=html"
                                     f"&identifier={quote(str(cid))}"
                                     f"&dataset_name={quote(str(dataset_name))}"
                                 )
@@ -302,12 +297,15 @@ class ReportCreator:
                                     print("TODO handle " + method + " in addApplicabilityDomains")
 
         def add_ad_conclusion(self, ad, container):
-            if ad["conclusion"] == "Inside":
+            if ad.get("conclusion") == "Inside":
                 container.add(span("Inside AD", style="color: green;"))
                 container.add(" (" + ad["reasoning"] + ")")
-            else:
+            elif ad.get("conclusion") == "Outside":
                 container.add(span("Outside AD", style="color: red;"))
                 container.add(" (" + ad["reasoning"] + ")")
+            else:
+                container.add(span("AD unknown", style="color: #805500;"))
+                container.add(" (" + str(ad.get("reasoning") or "Insufficient data to determine applicability") + ")")
 
         def addAnalogADTable(self, ad, md):
             b("AD measure: "), span("Avg. distance to training set analogs < cutoff value"), br()
@@ -325,7 +323,7 @@ class ReportCreator:
 
                 with tbody():
                     tr()
-                    analogs = ad["analogs"]
+                    analogs = ad.get("analogs") or []
                     for i in range(len(analogs)):
                         createAnalogTile(analogs[i], i, md, "left")
 
@@ -348,7 +346,10 @@ class ReportCreator:
                 with tbody():
                     haveOne = False
                     haveTwo = False
-                    for fragment in ad["fragment_table"]:
+                    for fragment in ad.get("fragment_table") or []:
+                        # Retrieve values
+            
+                        # Determine if the row should be highlighted
                         if "**" in fragment["fragment"]:
                             row_style = "background-color: orange;"
                             haveTwo = True
@@ -404,7 +405,10 @@ class ReportCreator:
 
         def addStatsTableTraining(self, md):
             ms = md["performance"]
-
+            train_size = ms["train"].get("N")
+            size_suffix = f", n={train_size}" if train_size is not None else ""
+        
+            # Detect 3-class mode
             num_categories = getattr(md, "num_categories", None)
             if num_categories is None and isinstance(md, dict):
                 num_categories = md.get("num_categories", md.get("numCategories", None))
@@ -417,9 +421,9 @@ class ReportCreator:
                 with tbody():
                     if md["propertyIsBinary"] and not is_three_class:
                         with tr():
-                            td(f"Training (80%, n={ms['train']['N']})", colspan="3", align="center", style="background-color: #d3d3d3; width: 25%;")
-                            td(f"5-fold CV (80%, n={ms['train']['N']})", colspan="3", align="center", style="background-color: #ccffcc; width: 25%;")
-
+                            td(f"Training (80%{size_suffix})", colspan="3", align="center", style="background-color: #d3d3d3; width: 25%;")
+                            td(f"5-fold CV (80%{size_suffix})", colspan="3", align="center", style="background-color: #ccffcc; width: 25%;")
+        
                         with tr():
                             for _ in range(2):
                                 td("BA", align="center")
@@ -437,9 +441,9 @@ class ReportCreator:
 
                     elif is_three_class:
                         with tr():
-                            td(f"Training (80%, n={ms['train']['N']})", colspan="4", align="center", style="background-color: #d3d3d3; width: 25%;")
-                            td(f"5-fold CV (80%, n={ms['train']['N']})", colspan="4", align="center", style="background-color: #ccffcc; width: 25%;")
-
+                            td(f"Training (80%{size_suffix})", colspan="4", align="center", style="background-color: #d3d3d3; width: 25%;")
+                            td(f"5-fold CV (80%{size_suffix})", colspan="4", align="center", style="background-color: #ccffcc; width: 25%;")
+        
                         with tr():
                             for _ in range(2):
                                 td("BA", align="center")
@@ -460,9 +464,9 @@ class ReportCreator:
 
                     else:
                         with tr():
-                            td(f"Training (80%, n={ms['train']['N']})", colspan="3", align="center", style="background-color: #d3d3d3; width: 25%;")
-                            td(f"5-fold CV (80%, n={ms['train']['N']})", colspan="3", align="center", style="background-color: #ccffcc; width: 25%;")
-
+                            td(f"Training (80%{size_suffix})", colspan="3", align="center", style="background-color: #d3d3d3; width: 25%;")
+                            td(f"5-fold CV (80%{size_suffix})", colspan="3", align="center", style="background-color: #ccffcc; width: 25%;")
+        
                         with tr():
                             for _ in range(2):
                                 td(["R", sup("2")], align="center")
@@ -597,7 +601,10 @@ class ReportCreator:
         def addStatsTableTest(self, md):
             ms = md["performance"]
             set_name = "external"
-
+            test_size = ms[set_name].get("N")
+            size_suffix = f", n={test_size}" if test_size is not None else ""
+        
+            # Detect 3-class mode
             num_categories = getattr(md, "num_categories", None)
             if num_categories is None and isinstance(md, dict):
                 num_categories = md.get("num_categories", md.get("numCategories", None))
@@ -610,9 +617,10 @@ class ReportCreator:
                 with tbody():
                     if md["propertyIsBinary"] and not is_three_class:
                         with tr():
-                            td(f"Test (20%, n={ms[set_name]['N']})", colspan="3", align="center", style="background-color: #ccccff; width: 25%;")
-                            td("Test Set Applicability Domain Statistics", colspan="3", align="center", style="background-color: #ffffcc; width: 25%;")
-
+                            td(f"Test (20%{size_suffix})", colspan="3", align="center", style="background-color: #ccccff; width: 25%;")
+                            td("Test Set Applicability Domain Statistics", colspan="3", align="center",
+                               style="background-color: #ffffcc; width: 25%;")
+        
                         with tr():
                             td("BA", align="center")
                             td("SN", align="center")
@@ -633,9 +641,10 @@ class ReportCreator:
 
                     elif is_three_class:
                         with tr():
-                            td(f"Test (20%, n={ms[set_name]['N']})", colspan="4", align="center", style="background-color: #ccccff; width: 25%;")
-                            td("Test Set Applicability Domain Statistics", colspan="3", align="center", style="background-color: #ffffcc; width: 25%;")
-
+                            td(f"Test (20%{size_suffix})", colspan="4", align="center", style="background-color: #ccccff; width: 25%;")
+                            td("Test Set Applicability Domain Statistics", colspan="3", align="center",
+                               style="background-color: #ffffcc; width: 25%;")
+        
                         with tr():
                             td("BA", align="center")
                             td("Recall Class 0", align="center")
@@ -658,9 +667,10 @@ class ReportCreator:
 
                     else:
                         with tr():
-                            td(f"Test (20%, n={ms[set_name]['N']})", colspan="3", align="center", style="background-color: #ccccff; width: 25%;")
-                            td("Test Set Applicability Domain Statistics", colspan="3", align="center", style="background-color: #ffffcc; width: 25%;")
-
+                            td(f"Test (20%{size_suffix})", colspan="3", align="center", style="background-color: #ccccff; width: 25%;")
+                            td("Test Set Applicability Domain Statistics", colspan="3", align="center",
+                               style="background-color: #ffffcc; width: 25%;")
+        
                         with tr():
                             td(["R", sup("2")], align="center")
                             td("RMSE", align="center")
@@ -1112,18 +1122,18 @@ table.compact td {
                                 th("SP")
                             with tr():
                                 td("Analogs from set")
-                                td(get_formatted_value(False, neighborsInSet["BA"], 3))
-                                td(get_formatted_value(False, neighborsInSet["SN"], 3))
-                                td(get_formatted_value(False, neighborsInSet["SP"], 3))
-
+                                td(get_formatted_value(False, neighborsInSet.get("BA"), 3))
+                                td(get_formatted_value(False, neighborsInSet.get("SN"), 3))
+                                td(get_formatted_value(False, neighborsInSet.get("SP"), 3))
+        
                             with tr():
-                                td("Entire set")
-                                td(get_formatted_value(False, perf["BA"], 3))
-                                td(get_formatted_value(False, perf["SN"], 3))
-                                td(get_formatted_value(False, perf["SP"], 3))
-
-                        p("* BA=Balanced accuracy, SN=Sensitivity, SP=Specificity")
-
+                                td("Entire set")                                
+                                td(get_formatted_value(False, perf.get("BA"), 3))
+                                td(get_formatted_value(False, perf.get("SN"), 3))
+                                td(get_formatted_value(False, perf.get("SP"), 3))
+        
+                        p('* BA=Balanced accuracy, SN=Sensitivity, SP=Specificity')
+        
                     else:
                         with tbody():
                             with tr(style="background-color: #d3d3d3"):

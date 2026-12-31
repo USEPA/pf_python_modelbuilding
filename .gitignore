@@ -44,3 +44,7 @@ personal.env
 backup
 /.github
 .DS_Store
+
+# Local and Jenkins regression output
+/regression-local.xml
+/test-results/

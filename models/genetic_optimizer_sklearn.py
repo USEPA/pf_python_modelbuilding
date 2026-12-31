@@ -141,7 +141,7 @@ def runGA(df_training, model, params):
 
 
 
-def runGA_2_stage(df_training, model, params):
+def runGA_2_stage(df_training, model, params, cv=None):
     """
     Two-stage genetic algorithm feature selection:
       - Stage 1: GA with max_features=50 (or fewer if not enough features).
@@ -174,6 +174,8 @@ def runGA_2_stage(df_training, model, params):
     logging.info(f"NUM_GENERATIONS:{params.num_generations}")
     logging.info(f"NUM_OPTIMIZERS:{params.num_optimizers}")
     logging.info(f"max_features:{params.max_features}")
+    if getattr(model, "num_categories", None) == 3:
+        model.is_binary = True
 
     # Set model hyperparameters
     model.hyperparameters = model.get_single_parameters()
@@ -182,10 +184,10 @@ def runGA_2_stage(df_training, model, params):
     # CV and scoring
     if model.is_binary:
         scoring = "balanced_accuracy"
-        cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+        cv = cv if cv is not None else StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
     else:
         scoring = "neg_mean_squared_error"
-        cv = KFold(n_splits=5, shuffle=True, random_state=42)
+        cv = cv if cv is not None else KFold(n_splits=5, shuffle=True, random_state=42)
 
     # Convert PMMLPipeline to a plain Pipeline
     pipe = build_pipeline_for_rfe(model)
@@ -207,8 +209,9 @@ def runGA_2_stage(df_training, model, params):
     if max_features_stage1 < 1:
         raise ValueError("No features available for GA stage 1.")
 
-    # n_jobs=-1
-    n_jobs=4
+    n_jobs = getattr(params, "n_threads", None)
+    if n_jobs is None:
+        n_jobs = getattr(params, "num_jobs", 4)
 
     selector_stage1 = ga(
         estimator=pipe,

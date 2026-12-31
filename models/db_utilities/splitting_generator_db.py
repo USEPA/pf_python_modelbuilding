@@ -18,16 +18,67 @@ from pathlib import Path
 import os
 from typing import Dict, Optional, Tuple
 from util.database_utilities import getSession
+from db.project_data_store import is_mongo_repository
+from functools import wraps
+from inspect import signature
+
+
+def _session(repository=None, backend=None):
+    return repository if repository is not None else getSession(backend=backend)
+
+
+def _session_operation(function):
+    """Close sessions created by this operation; preserve caller-owned views."""
+    parameters = signature(function)
+    @wraps(function)
+    def call(*args, **kwargs):
+        bound = parameters.bind(*args, **kwargs)
+        bound.apply_defaults()
+        owned = bound.arguments.get("repository") is None
+        session = _session(None, bound.arguments.get("backend")) if owned else bound.arguments["repository"]
+        bound.arguments["repository"] = session
+        try:
+            return function(*bound.args, **bound.kwargs)
+        finally:
+            if owned and hasattr(session, "close"):
+                session.close()
+    return call
+
+
+def _standard_ids(session, count=5):
+    count = int(count or 0)
+    if not is_mongo_repository(session):
+        return {1: 1, **{i + 2: i + 2 for i in range(count)}}
+    from db.mongo_split_data import splitting_id
+    return {1: splitting_id(session, "RND_REPRESENTATIVE"), **{i + 1: splitting_id(session, f"RND_REPRESENTATIVE_CV{i}") for i in range(1, count + 1)}}
+
+
+def _remap_standard_ids(session, frame, count=5):
+    frame = frame.copy()
+    mapping = _standard_ids(session, count)
+    frame["fk_splitting_id"] = frame["fk_splitting_id"].map(mapping).astype("int64")
+    return frame
+
+
+def _write_assignments(session, changes, user):
+    if is_mongo_repository(session):
+        from db.mongo_split_data import publish_assignments
+        publish_assignments(session, changes, user=user)
+        return sum(len(change["rows"]) for change in changes)
+    from util.database_utilities import DatabaseUtilities
+    loader = DatabaseUtilities(schema="qsar_datasets", session=None, backend="postgres")
+    return sum(loader.create_many_chunked(table="data_points_in_splittings", records=change["rows"]) for change in changes)
 
     
     
 # @deprecated("use make_representative_and_inner_cv_splits")   
-def find_representative_cv_splits(datasetName, descriptorSetName, user, n_splits=5, 
-                              random_state=0, write_to_db=False, shuffle=True):
+@_session_operation
+def find_representative_cv_splits(datasetName, descriptorSetName, user, n_splits=5,
+                              random_state=0, write_to_db=False, shuffle=True, repository=None, backend=None):
     
     print('enter find_representative_cv_splits')
 
-    session = getSession()
+    session = _session(repository, backend)
     # data = getDatapoints(session, datasetName, descriptorSetName) # all the datapoints no splitting
     
     import util.predict_constants as pc
@@ -101,6 +152,7 @@ def find_representative_cv_splits(datasetName, descriptorSetName, user, n_splits
     print_first_row(merged)
     print(merged.shape)
     
+    merged = _remap_standard_ids(session, merged, n_splits)
     records = merged.replace({np.nan: None}).to_dict(orient="records")
 
     # for record in records:
@@ -108,9 +160,7 @@ def find_representative_cv_splits(datasetName, descriptorSetName, user, n_splits
     # print(records)
     
     if write_to_db:
-        from util.database_utilities import DatabaseUtilities
-        dbl = DatabaseUtilities(schema="qsar_datasets", session=None) # make a new session so will commit correctly
-        count = dbl.create_many_chunked(table="data_points_in_splittings", records=records)
+        count = _write_assignments(session, [{"dataset_name": datasetName, "split_ids": sorted(merged["fk_splitting_id"].unique()), "rows": records}], user)
         print(f"Count splittings loaded for RND_REPRESENTATIVE_CV# splittings: {count}")        
 
 
@@ -121,12 +171,13 @@ def find_representative_cv_splits(datasetName, descriptorSetName, user, n_splits
     
     
 # @deprecated("use make_representative_and_inner_cv_splits")
-def find_representative_split(datasetName, descriptorSetName, remove_log_p_descriptors, user, n_threads, n_splits=5, 
-                              random_state=0, write_to_db=False):
+@_session_operation
+def find_representative_split(datasetName, descriptorSetName, remove_log_p_descriptors, user, n_threads, n_splits=5,
+                              random_state=0, write_to_db=False, repository=None, backend=None):
     
     print('enter find_representative_split')
 
-    session = getSession()
+    session = _session(repository, backend)
     data = get_instances(session, datasetName, descriptorSetName) # all the datapoints no splitting
     # print_first_row(data)
 
@@ -240,20 +291,21 @@ def find_representative_split(datasetName, descriptorSetName, remove_log_p_descr
     print(merged.shape)
     
     if write_to_db:
-        from util.database_utilities import DatabaseUtilities
-        dbl = DatabaseUtilities(schema="qsar_datasets", session=None) # make a new session so will commit correctly
+        merged = _remap_standard_ids(session, merged, 0)
         records = merged.replace({np.nan: None}).to_dict(orient="records")
-        count = dbl.create_many_chunked(table="data_points_in_splittings", records=records)
+        count = _write_assignments(session, [{"dataset_name": datasetName, "split_ids": sorted(merged["fk_splitting_id"].unique()), "rows": records}], user)
         print(f"Count splittings loaded for RND_REPRESENTATIVE splitting: {count}")        
         
     
     
     
+@_session_operation
 def preview_and_delete_splittings_by_dataset(
     dataset_name,
     split_ids=None,      # e.g., [1] or [2,3,4,5,6]; if None, target all split IDs for the dataset
     head_n=50,           # how many rows to print in preview
     dry_run=True,        # True = preview only; False = perform DELETE
+    repository=None, backend=None,
 ):
     """
     Preview and optionally delete rows in qsar_datasets.data_points_in_splittings for a given dataset,
@@ -267,7 +319,15 @@ def preview_and_delete_splittings_by_dataset(
 
     Returns dict with counts and, if deleted, the reported rowcount.
     """
-    session = getSession()
+    session = _session(repository, backend)
+    if is_mongo_repository(session):
+        from db.mongo_split_data import dataset_assignments, delete_assignments
+        rows = dataset_assignments(session, dataset_name, split_ids)
+        if head_n and head_n > 0:
+            for row in sorted(rows, key=lambda row: (row["fk_splitting_id"], row["split_num"], row["fk_data_point_id"]))[:head_n]:
+                print(row)
+        deleted = 0 if dry_run else delete_assignments(session, dataset_name, split_ids)
+        return {"dataset_name": dataset_name, "split_ids": split_ids, "total_matching": len(rows), "deleted": deleted}
 
     # Build optional filter for split_ids
     filter_split = ""
@@ -395,6 +455,12 @@ def fetch_smiles_for_dataset(session, dataset_name, descriptor_set_name='WebTEST
     """
     Only includes rows present in the given descriptor set.
     """
+    if is_mongo_repository(session):
+        from db.mongo_split_data import descriptor_points
+        rows = descriptor_points(session, dataset_name, descriptor_set_name)
+        if not rows:
+            raise ValueError(f"No rows found for dataset='{dataset_name}', descriptorSet='{descriptor_set_name}'")
+        return pd.DataFrame({"canon_qsar_smiles": [row["canon_qsar_smiles"] for row in rows]})
     sql = text("""
         SELECT dp.canon_qsar_smiles
         FROM qsar_datasets.datasets d
@@ -459,6 +525,7 @@ def print_class_balance_for_folds(y, folds, title="Outer"):
         print(f"  Test  n={len(te_idx)}: {fmt_line(te_counts, len(te_idx))}")
 
 
+@_session_operation
 def make_representative_and_inner_cv_splits(
     datasetName,
     datasetName2,
@@ -472,6 +539,7 @@ def make_representative_and_inner_cv_splits(
     write_to_db=False,
     shuffle=True,
     external_set_tsv_path=None,
+    repository=None, backend=None, replace_all_splittings=False,
 ):
     """
     Computes:
@@ -584,7 +652,7 @@ def make_representative_and_inner_cv_splits(
         excel_path_local = Path(base_dir_root) / "data" / "models" / dataset_name_local / "splittings.xlsx"
         excel_path_local.parent.mkdir(parents=True, exist_ok=True)
 
-        with pd.ExcelWriter(excel_path_local, engine="openpyxl") as writer:
+        with pd.ExcelWriter(excel_path_local, engine="xlsxwriter") as writer:
             rows_local.to_excel(writer, sheet_name="assignments", index=False)
 
             if is_binary_local and not rows_local.empty and df_targets_local is not None and not df_targets_local.empty:
@@ -637,7 +705,7 @@ def make_representative_and_inner_cv_splits(
     def get_set_aside_smiles_once(session, datasetName2_local):
         if datasetName2_local is None:
             return None
-        df_set_aside = fetch_smiles_for_dataset(session, datasetName2_local)
+        df_set_aside = fetch_smiles_for_dataset(session, datasetName2_local, descriptor_set_name=descriptorSetName)
         return set(df_set_aside['canon_qsar_smiles'].dropna().unique())
 
     def build_outer_folds_simple(X_local, y_local, n_splits, shuffle_local, random_state_local, is_binary_local):
@@ -652,6 +720,9 @@ def make_representative_and_inner_cv_splits(
 
         y_in_set = df_in_set[df_in_set.columns[1]].to_numpy()
         y_not_in_set = df_not_in_set[df_not_in_set.columns[1]].to_numpy()
+
+        if min(len(y_in_set), len(y_not_in_set)) < n_splits:
+            return build_outer_folds_simple(np.zeros(len(y_local)), y_local, n_splits, shuffle_local, random_state_local, is_binary_local)
 
         outer_splitter_in_set, _ = build_splitter(y_in_set, n_splits, shuffle_local, random_state_local)
         outer_splitter_not_in_set, _ = build_splitter(y_not_in_set, n_splits, shuffle_local, random_state_local)
@@ -728,7 +799,7 @@ def make_representative_and_inner_cv_splits(
         return inner_folds_abs_local
 
     # ---- Load df_overall_set once ----
-    session = getSession()
+    session = _session(repository, backend)
     
     
     df_overall_set = get_instances(session, datasetName, descriptorSetName)
@@ -899,6 +970,7 @@ def make_representative_and_inner_cv_splits(
         user_local=user,
         created_at_local=created_at
     )
+    rows_dataset1 = _remap_standard_ids(session, rows_dataset1, n_inner_splits)
 
     # Compute df_targets for datasetName (for class-balance tabs)
     df_targets_dataset1 = pd.DataFrame(
@@ -935,6 +1007,7 @@ def make_representative_and_inner_cv_splits(
             user_local=user,
             created_at_local=created_at
         )
+        rows_dataset2 = _remap_standard_ids(session, rows_dataset2, n_inner_splits)
 
         if not rows_dataset2.empty:
             # Compute df_targets for datasetName2 (for class-balance tabs)
@@ -967,24 +1040,28 @@ def make_representative_and_inner_cv_splits(
         rows_dataset2 = pd.DataFrame(columns=["fk_data_point_id", "split_num", "fk_splitting_id", "created_at", "updated_at", "created_by", "updated_by"])
         excel_path_dataset2 = None
 
+    # The blueprint uses legacy ordinal IDs internally. Resolve actual source
+    # names before publication so other source revisions need not use IDs 1..6.
+    outer_id = _standard_ids(session, n_inner_splits)[1]
     # ---- Optional DB write(s) ----
     if write_to_db:
-        from util.database_utilities import DatabaseUtilities
-        dbl = DatabaseUtilities(schema="qsar_datasets", session=None)  # independent session for commit
-
         records1 = rows_dataset1.replace({np.nan: None}).to_dict(orient="records")
-        count1 = dbl.create_many_chunked(table="data_points_in_splittings", records=records1)
-        print(f"Wrote {count1} rows for {datasetName} across representative split and inner CV folds")
-
-        if datasetName2 and not rows_dataset2.empty:
+        changes = [{"dataset_name": datasetName, "split_ids": sorted(rows_dataset1["fk_splitting_id"].unique()), "rows": records1}]
+        if datasetName2 and (not rows_dataset2.empty or replace_all_splittings):
             records2 = rows_dataset2.replace({np.nan: None}).to_dict(orient="records")
-            count2 = dbl.create_many_chunked(table="data_points_in_splittings", records=records2)
-            print(f"Wrote {count2} rows for {datasetName2} (cloned from {datasetName})")
+            changes.append({"dataset_name": datasetName2, "split_ids": sorted(rows_dataset2["fk_splitting_id"].unique()), "rows": records2})
+        if replace_all_splittings and is_mongo_repository(session):
+            from db.mongo_split_data import dataset_assignments
+            for change in changes:
+                previous = dataset_assignments(session, change["dataset_name"])
+                change["split_ids"] = sorted(set(change["split_ids"]) | {row["fk_splitting_id"] for row in previous})
+        count = _write_assignments(session, changes, user)
+        print(f"Wrote {count} assignments across {len(changes)} dataset(s)")
 
     # ---- Return info (maintain original shape; add cloned paths for convenience) ----
     # Reconstruct the per-dataset1 rows to match original keys
-    outer_rows_dataset1 = rows_dataset1[rows_dataset1["fk_splitting_id"] == 1][["fk_data_point_id", "split_num", "fk_splitting_id"]].copy()
-    inner_rows_dataset1 = rows_dataset1[rows_dataset1["fk_splitting_id"] != 1][["fk_data_point_id", "split_num", "fk_splitting_id"]].copy()
+    outer_rows_dataset1 = rows_dataset1[rows_dataset1["fk_splitting_id"] == outer_id][["fk_data_point_id", "split_num", "fk_splitting_id"]].copy()
+    inner_rows_dataset1 = rows_dataset1[rows_dataset1["fk_splitting_id"] != outer_id][["fk_data_point_id", "split_num", "fk_splitting_id"]].copy()
 
     return {
         "outer_assignments": outer_rows_dataset1.reset_index(drop=True),
@@ -995,6 +1072,7 @@ def make_representative_and_inner_cv_splits(
         "is_binary": bool(is_binary),
         "excel_path_dataset1": str(excel_path_dataset1),
         "excel_path_dataset2": str(excel_path_dataset2) if excel_path_dataset2 else None,
+        "split_revision": getattr(session, "split_revision", None),
     }
 
 
@@ -1016,7 +1094,8 @@ def tsv_to_single_column_df(tsv_file_path):
 
 
 
-def create_splittings(datasetName,  datasetName2=None, descriptorSetName = 'WebTEST-default', external_set_tsv_path=None):
+@_session_operation
+def create_splittings(datasetName,  datasetName2=None, descriptorSetName = 'WebTEST-default', external_set_tsv_path=None, repository=None, backend=None):
     """
     Creates entries in data_points_in_splittings table in database
     """
@@ -1036,12 +1115,14 @@ def create_splittings(datasetName,  datasetName2=None, descriptorSetName = 'WebT
     shuffle = True
 
     
-    if delete_old:
+    session = _session(repository, backend)
+    if delete_old and not is_mongo_repository(session):
         preview_and_delete_splittings_by_dataset(
             dataset_name=datasetName,
             split_ids=None,
             head_n=10,
             dry_run=False
+            , repository=session
         )
         
         if datasetName2 is not None:
@@ -1050,6 +1131,7 @@ def create_splittings(datasetName,  datasetName2=None, descriptorSetName = 'WebT
                 split_ids=None,
                 head_n=10,
                 dry_run=False
+                , repository=session
             )
             
     # old way:
@@ -1064,13 +1146,15 @@ def create_splittings(datasetName,  datasetName2=None, descriptorSetName = 'WebT
 
 
     # all in one:
-    make_representative_and_inner_cv_splits(datasetName, datasetName2, descriptorSetName, remove_log_p_descriptors, user, 
-                                            n_outer_splits, n_inner_splits, random_state, n_threads, write_to_db, shuffle, external_set_tsv_path)
+    return make_representative_and_inner_cv_splits(datasetName, datasetName2, descriptorSetName, remove_log_p_descriptors, user,
+                                            n_outer_splits, n_inner_splits, random_state, n_threads, write_to_db, shuffle, external_set_tsv_path,
+                                            repository=session, replace_all_splittings=delete_old)
 
 
 
 
-def create_inner_splittings(datasetName, descriptorSetName = 'WebTEST-default'):
+@_session_operation
+def create_inner_splittings(datasetName, descriptorSetName = 'WebTEST-default', repository=None, backend=None):
     """
     Creates entries in data_points_in_splittings table in database
     """
@@ -1095,12 +1179,13 @@ def create_inner_splittings(datasetName, descriptorSetName = 'WebTEST-default'):
             dry_run=False
         )
         
-    make_inner_cv_splits(datasetName, descriptorSetName, outerSplittingName, user, n_inner_splits, random_state, n_threads, write_to_db, shuffle)
+    return make_inner_cv_splits(datasetName, descriptorSetName, outerSplittingName, user, n_inner_splits, random_state, n_threads, write_to_db, shuffle, repository=repository, backend=backend)
     
 
 
 
 
+@_session_operation
 def make_inner_cv_splits(
     datasetName: str,
     descriptorSetName: str,
@@ -1111,6 +1196,7 @@ def make_inner_cv_splits(
     n_threads: Optional[int] = None,  # kept for API compatibility; not used here
     write_to_db: bool = False,
     shuffle: bool = True,
+    repository=None, backend=None,
 ) -> Dict:
     """
     Create ONLY inner CV splits, assuming the OUTER splitting has already been created
@@ -1154,6 +1240,20 @@ def make_inner_cv_splits(
           fk_ids_train, y_train, fk_ids_test, y_test
         Only includes rows present in the given descriptor set.
         """
+        if is_mongo_repository(session):
+            from db.mongo_split_data import descriptor_points, splitting_id, dataset_assignments
+            points = descriptor_points(session, dataset_name, descriptor_set_name)
+            sid = splitting_id(session, outer_splitting_name)
+            memberships = {}
+            for member in dataset_assignments(session, dataset_name, [sid]):
+                memberships.setdefault(member["fk_data_point_id"], []).append(member)
+            rows = [(point["id"], point["qsar_property_value"], member["split_num"]) for point in points for member in memberships.get(point["id"], [])]
+            if not rows:
+                raise ValueError(f"No rows found for dataset='{dataset_name}', descriptorSet='{descriptor_set_name}', outerSplitting='{outer_splitting_name}'.")
+            training = [(point_id, value) for point_id, value, split in rows if split == 0]
+            test = [(point_id, value) for point_id, value, split in rows if split == 1]
+            return (np.asarray([row[0] for row in training], dtype="int64"), np.asarray([row[1] for row in training], dtype=float),
+                    np.asarray([row[0] for row in test], dtype="int64"), np.asarray([row[1] for row in test], dtype=float))
         sql = text("""
             SELECT dp.id AS fk_data_point_id, dp.qsar_property_value, dpis.split_num
             FROM qsar_datasets.datasets d
@@ -1210,6 +1310,11 @@ def make_inner_cv_splits(
         names = []
         for i in range(1, k + 1):
             nm = f"RND_REPRESENTATIVE_CV{i}"
+            if is_mongo_repository(session):
+                from db.mongo_split_data import splitting_id
+                ids.append(splitting_id(session, nm))
+                names.append(nm)
+                continue
             res = session.execute(
                 text("SELECT id FROM qsar_datasets.splittings WHERE name = :name"),
                 {"name": nm},
@@ -1233,7 +1338,7 @@ def make_inner_cv_splits(
         return float((y[mask] == 1).sum() / mask.sum())
 
     # ---- Load outer subsets for class-balance reporting ----
-    session = getSession()
+    session = _session(repository, backend)
     fk_ids_outer_tr, y_outer_tr, fk_ids_outer_te, y_outer_te = fetch_outer_train_test_targets(
         session, datasetName, descriptorSetName, outerSplittingName
     )
@@ -1385,10 +1490,8 @@ def make_inner_cv_splits(
 
     # ---- Optional: write to DB ----
     if write_to_db:
-        from util.database_utilities import DatabaseUtilities
-        dbl = DatabaseUtilities(schema="qsar_datasets", session=None)  # independent session for commit
         records = inner_rows.replace({np.nan: None}).to_dict(orient="records")
-        count = dbl.create_many_chunked(table="data_points_in_splittings", records=records)
+        count = _write_assignments(session, [{"dataset_name": datasetName, "split_ids": [int(value) for value in fold_to_splitting_id], "rows": records}], user)
         print(f"Wrote {count} rows for {n_inner_splits} inner CV folds into qsar_datasets.data_points_in_splittings.")
 
     # ---- Write spreadsheet (assignments + class balance) ----
@@ -1402,6 +1505,7 @@ def make_inner_cv_splits(
         "fold_to_splitting_id": [int(x) for x in fold_to_splitting_id],
         "n_training_points": int(n_train),
         "excel_path": str(excel_path),
+        "split_revision": getattr(session, "split_revision", None),
     }
 
 
@@ -1410,6 +1514,9 @@ def delete_splitting_rows_for_dataset(session, dataset_name: str) -> int:
     Delete rows in qsar_datasets.data_points_in_splittings linked to the given dataset name.
     Returns the number of rows deleted.
     """
+    if is_mongo_repository(session):
+        from db.mongo_split_data import delete_assignments
+        return delete_assignments(session, dataset_name)
     sql = text("""
         DELETE FROM qsar_datasets.data_points_in_splittings AS dpis
         WHERE dpis.fk_data_point_id IN (
@@ -1459,7 +1566,7 @@ def _write_inner_splits_excel(datasetName: str, inner_rows: pd.DataFrame, class_
     excel_path = Path(project_root) / "data" / "models" / datasetName / "inner_splittings.xlsx"
     excel_path.parent.mkdir(parents=True, exist_ok=True)
 
-    with pd.ExcelWriter(excel_path) as writer:
+    with pd.ExcelWriter(excel_path, engine="xlsxwriter") as writer:
         inner_rows.to_excel(writer, sheet_name="assignments", index=False)
         class_balance_df.to_excel(writer, sheet_name="class_balance", index=False)
 

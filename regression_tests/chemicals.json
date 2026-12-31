@@ -1,0 +1,20 @@
+[
+  {
+    "name": "Ethanol",
+    "smiles": "CCO",
+    "alternate": "OCC",
+    "sid": "DTXSID9020584",
+    "casrn": "64-17-5",
+    "inchiKey": "LFQSCWFLJHTTHZ-UHFFFAOYSA-N",
+    "mass": 46.0419
+  },
+  {
+    "name": "Formaldehyde",
+    "smiles": "C=O",
+    "alternate": "O=C",
+    "sid": "DTXSID7020637",
+    "casrn": "50-00-0",
+    "inchiKey": "WSFSSNUMVMOOMR-UHFFFAOYSA-N",
+    "mass": 30.0106
+  }
+]

@@ -25,6 +25,15 @@ logging.getLogger('sqlalchemy').setLevel(logging.ERROR)
 logging.basicConfig(level=logging.INFO, force=True)
 
 
+def _require_postgres_backend():
+    """This older workbook schema is available only for explicit legacy use."""
+    if os.getenv("PREDICTOR_DATA_BACKEND", "mongo").lower() not in {"postgres", "postgresql", "sql"}:
+        raise RuntimeError(
+            "ModelToExcelRefactor requires PREDICTOR_DATA_BACKEND=postgres; "
+            "use models.ModelToExcel for Mongo-backed reports"
+        )
+
+
 # ============================================================
 # STORAGE CLASS
 # ============================================================
@@ -557,6 +566,7 @@ class DataQuerier:
             df_gmd: Optional[Any] = None,
             df_gmd_external: Optional[Any] = None
         ):
+        _require_postgres_backend()
         self.model_id = model_id
 
         self.engine = engine or DataQuerier.getEngine()
@@ -588,6 +598,7 @@ class DataQuerier:
     @staticmethod
     def getEngine(connect_args: Optional[dict] = {}) -> Any:
         """Create PostgreSQL connection."""
+        _require_postgres_backend()
         connect_url = URL.create(
             drivername='postgresql+psycopg2',
             username=os.getenv('DEV_QSAR_USER'),
@@ -603,6 +614,7 @@ class DataQuerier:
     @staticmethod
     def getSession(engine: Any=None) -> Any:
         """Create SQLAlchemy session from engine."""
+        _require_postgres_backend()
         if engine is None:
             engine = DataQuerier.getEngine()
         Session = sessionmaker(bind=engine)

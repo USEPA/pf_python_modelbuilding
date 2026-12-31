@@ -7,3 +7,4 @@ psycopg2-binary==2.9.11
 sklearn-genetic-opt==0.12.0
 sklearn-pmml-model==1.0.7
 SQLAlchemy==2.0.45
+xlsxwriter==3.2.9

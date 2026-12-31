@@ -541,11 +541,11 @@ def run_biodeg_rifm():
     # df_smiles_subset = _fetch_set_qsar_smiles(session, dataset_name_subset, 1)
     # print(df_smiles_subset)
     
-    # if descriptor_set_name == 'WebTEST-default' and "Multiclass" not in dataset_name:
-    #     params = runner.generate_params(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False,
-    #         ad_measure=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier,
-    #         append_to_models_folder=append_to_models_folder)
-    #     model = runner.run(params)
+    if descriptor_set_name == 'WebTEST-default' and "Multiclass" not in dataset_name:
+        params = runner.generate_params(dataset_name=dataset_name, qsar_method='gcm', feature_selection=False,
+            ad_measure=ad_measure_model, write_to_db=write_to_db, unique_identifier=unique_identifier,
+            append_to_models_folder=append_to_models_folder)
+        model = runner.run(params)
     #     folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
     #     test_stats = _run_test_set(df_external,model, folder)    
     #     _summarize_fragrance_results_as_excel(session, folder, dataset_name)
@@ -558,7 +558,7 @@ def run_biodeg_rifm():
     #         descriptor_set_name=descriptor_set_name, splitting_name=splitting_name,
     #         ad_measure=ad_measure_model, write_to_db=write_to_db,
     #         unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)
-    #     model = runner.run(params)
+        # model = runner.run(params)
     #
     #     folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
     #     test_stats = _run_test_set(df_external, model, folder)    
@@ -866,17 +866,17 @@ def run_biodeg_301F():
     #
     # #
     # for method in ['rf', 'xgb']:        
-    # # # for method in ['rf']:
-    # # # for method in ['xgb']:
-    #     params = runner.generate_params(dataset_name=dataset_name, qsar_method=method, feature_selection=False,
-    #             descriptor_set_name=descriptor_set_name, splitting_name=splitting_name,
-    #             ad_measure=ad_measure_model, write_to_db=write_to_db,
-    #             unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)
-    #     model = runner.run(params)
-    #
-    #     folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
-    #     test_stats = _run_test_set(df_external, model, folder, df_smiles_subset)    
-    #     _summarize_fragrance_results_as_excel(session, folder, dataset_name)
+    for method in ['rf']:
+    # # for method in ['xgb']:
+        params = runner.generate_params(dataset_name=dataset_name, qsar_method=method, feature_selection=False,
+                descriptor_set_name=descriptor_set_name, splitting_name=splitting_name,
+                ad_measure=ad_measure_model, write_to_db=write_to_db,
+                unique_identifier=unique_identifier, append_to_models_folder=append_to_models_folder)
+        model = runner.run(params)
+    
+        folder = Path(PROJECT_ROOT) / "data" / f"models{append_to_models_folder}" / dataset_name / model.subfolder
+        test_stats = _run_test_set(df_external, model, folder, df_smiles_subset)    
+        _summarize_fragrance_results_as_excel(session, folder, dataset_name)
         
     #
     # # for method in ['reg','knn']:
@@ -1170,7 +1170,7 @@ def main():
     # Run Functions?
     # run_example()
     # run_Koc()
-    run_BCF()
+    # run_BCF()
     # run_Koc_knn_ga()
     # run_fish_tox()
     # run_fish_tox_2()
@@ -1182,7 +1182,7 @@ def main():
     # run_biodeg_301F() # need external set data file
 
     # run_biodeg_301F_v4()
-    # run_biodeg_301F() # need external set data file
+    run_biodeg_301F() # need external set data file
 
 
     # run_RIFM_model_on_ECHA_test_set()
