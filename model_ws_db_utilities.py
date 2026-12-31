@@ -2159,9 +2159,12 @@ class ModelPredictor:
         self._ensure_model_runtime_cache(model)
 
         # TODO: inject stdizer workflow
-        model.qsarReadyRuleSet = 'qsar-ready_04242025'
+        model.qsarReadyRuleSet = 'qsar-ready_04242025' #TODO newer models will already have this set from the ruleset in the dataset metadata
 
         model_details_dict = self._get_model_details_dict(model, fileAPI)
+        
+        # print("model_details_dict",json.dumps(model_details_dict,indent=4))
+        
         return model, model_details_dict, None
 
     def get_model_details_dict_for_model_id(self, model_id, fileAPI=None):

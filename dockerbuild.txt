@@ -1,17 +1,25 @@
+"C:\Users\TMARTI02\OneDrive - Environmental Protection Agency (EPA)\0 python\.env3\Scripts\pipreqs.exe" . --force --savepath requirements_tmm.txt --encoding utf-8
+
 docker build --network host -t python_model_building -f Dockerfile .
 docker run -d --name python-model-building --env-file .env -p 8080:8080 python_model_building:latest
 
 cd Documents/code_repos/pf_python_modelbuilding/
+
+git submodule update --init --recursive
 git pull
+
 docker stop python-model-building    # if it's running
 docker rm python-model-building      # remove it
-docker build --network host -t python_model_building -f Dockerfile .
-   
-docker run -d \
-  --name python-model-building \
-  --env-file personal.env \
-  -p 8080:8080 \
-python_model_building:latest
+
+docker build --no-cache --network host -t python_model_building -f Dockerfile_tmm .
+
+or
+
+docker build --network host -t python_model_building -f Dockerfile_tmm . 
+
+docker run -d --name python-model-building --restart unless-stopped --env-file personal.env -p 8080:8080 python_model_building:latest
+
+docker update --restart unless-stopped python-model-building
 
 docker restart python-model-building
 

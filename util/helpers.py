@@ -687,6 +687,10 @@ def make_experimental_db_response(identifier, report_format="json", dataset_name
     omit_by_dtxcid_dpc = dataset_name is None # sometimes the datapoint contributers will be different chemical with the same qsar smiles (e.g. a salt of the parent)
     data = fetch_property_values_grouped_by_chemical(session, [cid], dataset_name, omit_by_dtxcid_dpc)
     
+    if cid in data:
+        data[cid]["chemical"]=chemical
+    
+    
     # print(json.dumps(data, indent=4))
     # print(json.dumps(chemical, indent=4))
     # print(json.dumps(chemicals, indent=4))

@@ -486,12 +486,28 @@ class ReportCreator:
             df_defs = pd.read_csv(tsv_path, sep="\t", dtype=str)
             return df_defs
 
-        def writeVariablesTable(self, variables):
+        def writeVariablesTable(self, md, showSetColumn=False):
             df_defs = self.get_variable_definition_df()
-            df_vars = df_defs[df_defs["Symbol"].isin(variables)].copy()
+            
+            variables = md["embedding"]
+            descriptorService=md["descriptorService"]
+        
+            # Normalize descriptorService for matching
+            target_set = self.get_service_name(descriptorService)
+            # Filter by symbol and set
+            df_vars = df_defs[
+                df_defs["Symbol"].isin(variables) &
+                (df_defs["Set"] == target_set)
+            ].copy()
+        
+            # Preserve variable order as passed in
             df_vars["Symbol"] = pd.Categorical(df_vars["Symbol"], categories=variables, ordered=True)
             df_vars = df_vars.sort_values("Symbol").reset_index(drop=True)
-
+        
+            # Optionally hide the Set column
+            if not showSetColumn and "Set" in df_vars.columns:
+                df_vars = df_vars.drop(columns=["Set"])
+        
             with table(border=1, cellpadding="5", cellspacing="0", width="100%"):
                 caption("Model Variables")
                 with thead():
@@ -504,13 +520,39 @@ class ReportCreator:
                             for val in row:
                                 td("" if pd.isna(val) else str(val))
 
-        def merge_coefficients_with_definition(self, model_coefficients: List[Dict[str, Any]], df_defs: pd.DataFrame) -> pd.DataFrame:
+
+        def get_service_name(self, descriptorService):
+            # In model details, descriptor service is stored as webtest rather than WebTEST-default          should we change it so this method isnt needed?"""
+            # TODO: change the model metadata so this method isnt needed?
+            # TODO: can also look up from descriptor_sets table in the database
+             
+            service = (descriptorService or "").strip()
+            
+            if service.lower() == "webtest":
+                target_set = "WebTEST-default"
+            else:
+                target_set = service
+                print("handle "+descriptorService+" in get_service_name() method, needed for getting correct descriptor definitions")
+            return target_set
+
+        def merge_coefficients_with_definition(self, md, df_defs: pd.DataFrame) -> pd.DataFrame:
+            
+            model_coefficients = md["modelCoefficients"]
+            
             coeff_df = pd.DataFrame(model_coefficients)
+            
             if "name" not in coeff_df.columns:
                 raise ValueError("Each coefficient dict must have a 'name' key")
+            
+            descriptorService=md["descriptorService"]
+        
+            # Normalize descriptorService for matching:
+            target_set = self.get_service_name(descriptorService)
 
+            df_defs_filtered = df_defs[df_defs["Set"] == target_set].copy()
+            
             merged = coeff_df.merge(
-                df_defs[["Symbol", "Definition", "Category"]],
+                df_defs_filtered[["Symbol", "Definition", "Category"]],
                 left_on="name",
                 right_on="Symbol",
                 how="left"
@@ -518,8 +560,9 @@ class ReportCreator:
             return merged
 
         def writeModelCoefficientsTable(self, md):
+
             df_defs = self.get_variable_definition_df()
-            df_coeffs = self.merge_coefficients_with_definition(md["modelCoefficients"], df_defs)
+            df_coeffs = self.merge_coefficients_with_definition(md, df_defs)
 
             with table(border=1, cellpadding="5", cellspacing="0", width="100%"):
                 caption("Model Coefficients")
@@ -539,6 +582,8 @@ class ReportCreator:
                                 td(coefficient.Definition)
                             td(get_formatted_value(False, coefficient.coefficient, 4))
                             td(get_formatted_value(False, coefficient.std_error, 4))
+                            
+                            
 
         def addModelVariablesTable(self, md):
             variables = md["embedding"]
@@ -547,7 +592,7 @@ class ReportCreator:
             if "modelCoefficients" in md and md["modelCoefficients"] is not None:
                 self.writeModelCoefficientsTable(md)
             else:
-                self.writeVariablesTable(variables)
+                self.writeVariablesTable(md)
 
         def addStatsTableTest(self, md):
             ms = md["performance"]
