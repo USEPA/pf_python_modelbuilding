@@ -2895,39 +2895,39 @@ def main():
 	summarize_results()
 	summarize_physchem_results()
 
-	KocComparisons.koc_rf_vs_gcm()
-	KocComparisons.koc_rf_vs_xgboost()
-	KocComparisons.koc_rf_vs_knn()
-	KocComparisons.koc_rf_feature_selection_comparison()
-	KocComparisons.koc_rf_hyperparameters_comparison()
-	KocComparisons.koc_rf_feature_set_comparisons()
-	KocComparisons.koc_xgb_feature_selection_comparison()
-	KocComparisons.koc_xgb_hyperparameters_comparison()
-	KocComparisons.koc_xgb_feature_set_comparisons()
+	# KocComparisons.koc_rf_vs_gcm()  # Done
+	# KocComparisons.koc_rf_vs_xgboost()  # Done
+	# KocComparisons.koc_rf_vs_knn()  # Done
+	# KocComparisons.koc_rf_feature_selection_comparison()  # Done
+	# KocComparisons.koc_rf_hyperparameters_comparison()  # Done
+	# KocComparisons.koc_rf_feature_set_comparisons()  # Done
+	# KocComparisons.koc_xgb_feature_selection_comparison()  # Done
+	# KocComparisons.koc_xgb_hyperparameters_comparison()  # Done
+	# KocComparisons.koc_xgb_feature_set_comparisons()  # Done
 	
-	BcfComparisons.bcf_rf_vs_gcm()
-	BcfComparisons.bcf_rf_vs_xgboost()
-	BcfComparisons.bcf_rf_vs_knn()
-	BcfComparisons.bcf_rf_feature_selection_comparison()
-	BcfComparisons.bcf_rf_hyperparameters_comparison()
-	BcfComparisons.bcf_feature_set_comparisons()
-	BcfComparisons.bcf_xgb_feature_selection_comparison()
-	BcfComparisons.bcf_xgb_hyperparameters_comparison()
-	BcfComparisons.bcf_xgb_feature_set_comparisons()
+	# BcfComparisons.bcf_rf_vs_gcm()  # Done
+	# BcfComparisons.bcf_rf_vs_xgboost()  # Done
+	# BcfComparisons.bcf_rf_vs_knn()  # Done
+	# BcfComparisons.bcf_rf_feature_selection_comparison()  # Done
+	# BcfComparisons.bcf_rf_hyperparameters_comparison()  # Done
+	# BcfComparisons.bcf_feature_set_comparisons()  # Done
+	# BcfComparisons.bcf_xgb_feature_selection_comparison()  # Done
+	# BcfComparisons.bcf_xgb_hyperparameters_comparison()  # Done
+	# BcfComparisons.bcf_xgb_feature_set_comparisons()  # Done
 	
-	PhyschemComparisons.physchem_rf_vs_gcm()
-	PhyschemComparisons.physchem_rf_vs_xgboost()
-	PhyschemComparisons.physchem_rf_vs_knn()
-	PhyschemComparisons.physchem_rf_feature_selection_comparison()
-	PhyschemComparisons.physchem_rf_hyperparameters_comparison()
-	PhyschemComparisons.physchem_feature_set_comparisons()
-	PhyschemComparisons.physchem_xgb_feature_selection_comparison() # TODO: This is taking a long time to run, so skipping for now
+	# PhyschemComparisons.physchem_rf_vs_gcm()  # Done
+	# PhyschemComparisons.physchem_rf_vs_xgboost()  # Done
+	# PhyschemComparisons.physchem_rf_vs_knn()  # Done
+	# PhyschemComparisons.physchem_rf_feature_selection_comparison()  # Done
+	# PhyschemComparisons.physchem_rf_hyperparameters_comparison()  # Done
+	# PhyschemComparisons.physchem_feature_set_comparisons()  # Done
+	# PhyschemComparisons.physchem_xgb_feature_selection_comparison()  # Done
 	PhyschemComparisons.physchem_xgb_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
 	PhyschemComparisons.physchem_xgb_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
 
-	RBiodegComparisons.rbiodeg_rf_vs_gcm()
-	RBiodegComparisons.rbiodeg_rf_vs_xgboost()
-	RBiodegComparisons.rbiodeg_rf_vs_knn()
+	RBiodegComparisons.rbiodeg_rf_vs_gcm()  # Done
+	RBiodegComparisons.rbiodeg_rf_vs_xgboost()  # Done
+	RBiodegComparisons.rbiodeg_rf_vs_knn()  # Done
 	RBiodegComparisons.rbiodeg_rf_feature_selection_comparison() # TODO: This is taking a long time to run, so skipping for now
 	RBiodegComparisons.rbiodeg_rf_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
 	RBiodegComparisons.rbiodeg_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
@@ -2935,12 +2935,12 @@ def main():
 	RBiodegComparisons.rbiodeg_xgb_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
 	RBiodegComparisons.rbiodeg_xgb_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
 
-	FishtoxComparisons.fishtox_rf_vs_gcm()
-	FishtoxComparisons.fishtox_rf_vs_xgboost()
-	FishtoxComparisons.fishtox_rf_vs_knn()
-	FishtoxComparisons.fishtox_rf_feature_selection_comparison()
-	FishtoxComparisons.fishtox_rf_hyperparameters_comparison()
-	FishtoxComparisons.fishtox_feature_set_comparisons()
+	FishtoxComparisons.fishtox_rf_vs_gcm()  # Done
+	FishtoxComparisons.fishtox_rf_vs_xgboost()  # Done
+	FishtoxComparisons.fishtox_rf_vs_knn()  # Done
+	FishtoxComparisons.fishtox_rf_feature_selection_comparison()  # Done
+	FishtoxComparisons.fishtox_rf_hyperparameters_comparison()  # Done
+	FishtoxComparisons.fishtox_feature_set_comparisons()  # Done
 	FishtoxComparisons.fishtox_xgb_feature_selection_comparison() # TODO: This is taking a long time to run, so skipping for now
 	FishtoxComparisons.fishtox_xgb_hyperparameters_comparison() # TODO: This is taking a long time to run, so skipping for now
 	FishtoxComparisons.fishtox_xgb_feature_set_comparisons() # TODO: This is taking a long time to run, so skipping for now
